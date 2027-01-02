@@ -272,8 +272,7 @@ done
 # asks for it of the first values and its other goal of the ones an iteration
 # leaves. It is not when either asks for nothing, or the first for the second's:
 # what is left is what the loop's variable is after it, and the ranges of the
-# value in it, which the file says what the loop does to. The last case gives
-# that value another start, so one of the two ranges does not stand.
+# value in it, which the file says what the loop does to.
 rounds() {
   expect 0 "$tmp/bad.core" "${1:-4} more are a loop's invariant"
 }
@@ -288,18 +287,23 @@ for e in "$g" $((g + 1)); do
 done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((asks + g)) "$(word $((asks + g + 1)))"
-rounds 3
+rounds
 
 # After the loop its variable is where it ends, or where it starts if that is
 # no less. Those are the third and second facts from the last of the loop's:
-# not the one with steps of another length, or of none, nor either when the
-# fact before them reads the variable, as the one after them does.
+# neither with steps of no length, nor when the fact before them reads the
+# variable, as the one after them does. With steps of four some number is as
+# they say, so they count, and with either the invariant does not: an iteration
+# of the code goes one further.
 x=$(($(word $((9 + 5 * fns + total))) - 1))
 while [ "$(word $((from + x)))" != "$(word $((from + x - 1)))" ]; do x=$((x - 1)); done
-for n in 0 2; do
-  LC_ALL=C sed "s/<1>/<$n>/g" "$core" >"$tmp/bad.core"
-  rounds 5
-done
+one="smt.bv.constant value=#smt.bv<1> : !smt.bv<132>"
+as_other "$one" "$(echo "$one" | sed 's/<1>/<0>/')"
+rounds 3
+expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+LC_ALL=C sed "s/<1>/<4>/g" "$core" >"$tmp/bad.core"
+rounds
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x - 3)) "$(word $((term + x)))"
 expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"

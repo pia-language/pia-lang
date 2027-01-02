@@ -1,0 +1,37 @@
+(* Functions that call code which a record pattern took out of a value,
+   by the field's own name, `{ h }`, or by another, `{ h = k }`. *)
+module Reenters.Pattern : Pattern
+
+interface Pattern = sig
+  let hook = type { f : (k : u8) -> u8 }
+  let guard (t : type) = type { h : hook; x : t }
+  let arm : (t : type) -> (g : guard t) -> u8
+  let taken : (t : type) -> (g : guard t) -> u8
+  let given : (t : type) -> (g : guard t) -> u8
+  let renamed : (t : type) -> (g : guard t) -> u8
+  let plain : (h : hook) -> unit
+end
+
+let hook = type { f : (k : u8) -> u8 }
+let guard (t : type) = type { h : hook; x : t }
+
+let arm (t : type) (g : guard t) : u8
+= match g with | { h; x } -> h.f 1
+
+let taken (t : type) (g : guard t) : u8
+= let { h; _ } = g in h.f 1
+
+let given (t : type) (g : guard t) : u8
+= let go = let ({ h; x } : guard t) : u8 => h.f 1 in go g
+
+let renamed (t : type) (g : guard t) : u8
+= match g with | { h = k; x } -> k.f 1
+
+(* A `drop` runs where no text says so. This was refused, with advice to
+   write `@reenters`, which piac writes itself. *)
+let owner = type { h : hook }
+let drop (o : moved owner) : unit
+= match o with | { h } -> (let r = h.f 1 in ())
+
+let plain (h : hook) : unit
+= let o : owner = { h = h } in ()

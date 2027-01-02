@@ -1,0 +1,22 @@
+(* Contracts with a name that no precondition reads: for what v holds, which the
+   goals of `stored` have for what the slice that is read back holds. *)
+
+let kept (b : bool) (c : bool) : bool
+  requires b
+  ensures result || b
+= b && c
+
+let stored (xs : borrowed(v) inout mutable [[u8]]) (v : [u8]) : u8
+  requires len xs > 1
+  requires len v = 3
+  ensures len xs = old (len xs)
+= xs.[1] <- v;
+  xs.[1].[2]
+
+let line = type { at : [u8]; id : u32 }
+
+let filed (xs : borrowed(v) inout mutable [line]) (v : [u8]) : u8
+  requires len xs > 1 && len v = 3
+  ensures len xs = old (len xs)
+= xs.[1] <- { at = v; id = 1 };
+  xs.[1].at.[2]

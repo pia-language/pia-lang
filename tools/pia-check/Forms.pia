@@ -103,6 +103,20 @@ interface Forms = sig
     ensures result = breadth c l b w
   (** Term w is the whole number that term x of the machine stands for. *)
   let spec signed : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+  (** The text t has `word` from p on. *)
+  let spec reads : (t : [u8]) -> (p : usize) -> (word : [u8]) -> bool
+  let does_read : (t : [u8]) -> (p : near) -> (word : [u8]) -> bool
+    requires len word <= 24
+    ensures result = reads t p word
+  (** Term t is the number that a factor x may be as far from 0 as, above it or
+      below, for the product not to wrap. *)
+  let spec edge : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (x : u32) -> (up : bool) -> bool
+  (** Term g says that x is between the two. *)
+  let spec small : (c : core) -> (l : logic) -> (b : base) -> (g : u32) -> (x : u32) -> bool
+  (** Term w is that number, or, for a product x, the product of the numbers that
+      its factors stand for where both are so near 0 that the machine's one cannot
+      wrap, and that number elsewhere. *)
+  let spec pushed : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
   (** Term w is the whole number that term x of the machine stands for, below 0
       where its sign says so, or that number as a real one. *)
   let spec opened : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
@@ -122,6 +136,10 @@ interface Forms = sig
     ensures result = opened c l b w x
   let is_reckoned : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
     ensures result = reckoned c l b q d w x y
+  (** Term z says that term w is a number of the type named s. *)
+  let spec in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
+  let is_in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
+    ensures result = in_type c l b z w s
 end
 
 let rec spec down (l : logic) (b : base) (w : u32) (d : u8) : u32 @opaque
@@ -301,8 +319,8 @@ let spec digits (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u3
   same_number l.names (start l.nend (get k.detail p) + 7) 34 (start l.nend (get l.top (b.term + w)) + 23) 32
 
 let spec opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
-= signed c l b w x ||
-  top c l b w = 41 && takes l (b.term + w) 2 && top c l b (arg_of l (b.term + w) 0) = 222 && signed c l b (arg_of l (b.term + w) 1) x
+= pushed c l b w x ||
+  top c l b w = 41 && takes l (b.term + w) 2 && top c l b (arg_of l (b.term + w) 0) = 222 && pushed c l b (arg_of l (b.term + w) 1) x
 
 let spec signed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
 = let u = arg_of l (b.term + w) 0 in
@@ -313,6 +331,38 @@ let spec signed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @op
   chosen c l b t h m (arg_of l (b.term + t) 2) && top c l b (arg_of l (b.term + t) 2) = 136 &&
   of_two c l b h 33 x (arg_of l (b.term + h) 1) && zero c l b (arg_of l (b.term + h) 1) &&
   (breadth c l b x = 68 && top c l b m = 133 || breadth c l b x = 132 && top c l b m = 134)
+
+let spec reads (t : [u8]) (p : usize) (word : [u8]) : bool @opaque
+= forall (i in 0 .. len word). flag t (p + i) = word.[i]
+
+(* Term t is 2^33 or, where machine terms have 132 bits, 2^65, or that below 0:
+   a product of two numbers that are no further from 0 has two bits to spare. *)
+let spec edge (c : core) (l : logic) (b : base) (t : u32) (x : u32) (up : bool) : bool @opaque
+= let p : near = start l.nend (get l.top (b.term + t)) + 30 in
+  top c l b t = 29 &&
+  (if breadth c l b x = 68 then (if up then reads l.names p "8589934592>" else reads l.names p "-8589934592>")
+   else breadth c l b x = 132 && (if up then reads l.names p "36893488147419103232>" else reads l.names p "-36893488147419103232>"))
+
+(* Term g says that x is between the two. *)
+let spec small (c : core) (l : logic) (b : base) (g : u32) (x : u32) : bool @opaque
+= let lo = arg_of l (b.term + g) 0 in
+  let hi = arg_of l (b.term + g) 1 in
+  of_two c l b g 18 lo hi && of_two c l b lo 30 (arg_of l (b.term + lo) 0) x && of_two c l b hi 33 x (arg_of l (b.term + hi) 1) &&
+  edge c l b (arg_of l (b.term + lo) 0) x false && edge c l b (arg_of l (b.term + hi) 1) x true
+
+let rec spec pushed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+  decreases x
+= let g = arg_of l (b.term + w) 0 in
+  let m = arg_of l (b.term + w) 1 in
+  let a = arg_of l (b.term + x) 0 in
+  let e = arg_of l (b.term + x) 1 in
+  signed c l b w x ||
+  chosen c l b w g m (arg_of l (b.term + w) 2) && signed c l b (arg_of l (b.term + w) 2) x &&
+  of_two c l b x 58 a e && a < x && e < x &&
+  of_two c l b g 18 (arg_of l (b.term + g) 0) (arg_of l (b.term + g) 1) &&
+  small c l b (arg_of l (b.term + g) 0) a && small c l b (arg_of l (b.term + g) 1) e &&
+  of_two c l b m 127 (arg_of l (b.term + m) 0) (arg_of l (b.term + m) 1) &&
+  pushed c l b (arg_of l (b.term + m) 0) a && pushed c l b (arg_of l (b.term + m) 1) e
 
 let spec reckoned (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
 = if q = 246 then of_two c l b w 37 x y
@@ -347,8 +397,8 @@ let is_opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
   ensures result = opened c l b w x
 with opened
 = let at : usize = b.term + w in
-  is_signed c l b w x ||
-  the_top c l b w = 41 && is_takes l at 2 && the_top c l b (nth_arg l at 0) = 222 && is_signed c l b (nth_arg l at 1) x
+  is_pushed c l b w x ||
+  the_top c l b w = 41 && is_takes l at 2 && the_top c l b (nth_arg l at 0) = 222 && is_pushed c l b (nth_arg l at 1) x
 
 let is_signed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
   ensures result = signed c l b w x
@@ -366,6 +416,58 @@ with signed
   is_chosen c l b t h m y && the_top c l b y = 136 && is_of_two c l b h 33 x z && is_zero c l b z &&
   (r = 68 && the_top c l b m = 133 || r = 132 && the_top c l b m = 134)
 
+let does_read (t : [u8]) (p : near) (word : [u8]) : bool
+  requires len word <= 24
+  ensures result = reads t p word
+with reads
+= let ok : mutable bool = true in
+  let at : usize = p in
+  for i in 0 .. len word
+    invariant ok = (forall (j in 0 .. i). flag t (p + j) = word.[j])
+  do ok <- ok && mark t (at + i) = word.[i] done;
+  ok
+
+let is_edge (c : core) (l : logic) (b : base) (t : u32) (x : u32) (up : bool) : bool
+  ensures result = edge c l b t x up
+with edge
+= let at : usize = b.term + t in
+  let p : near = from_row l.nend (row l.top at) + 30 in
+  let r = the_breadth c l b x in
+  the_top c l b t = 29 &&
+  (if r = 68 then (if up then does_read l.names p "8589934592>" else does_read l.names p "-8589934592>")
+   else r = 132 && (if up then does_read l.names p "36893488147419103232>" else does_read l.names p "-36893488147419103232>"))
+
+let is_small (c : core) (l : logic) (b : base) (g : u32) (x : u32) : bool
+  ensures result = small c l b g x
+with small
+= let tb : usize = b.term in
+  let lo = nth_arg l (tb + g) 0 in
+  let hi = nth_arg l (tb + g) 1 in
+  let k = nth_arg l (tb + lo) 0 in
+  let k' = nth_arg l (tb + hi) 1 in
+  is_of_two c l b g 18 lo hi && is_of_two c l b lo 30 k x && is_of_two c l b hi 33 x k' &&
+  is_edge c l b k x false && is_edge c l b k' x true
+
+let rec is_pushed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+  ensures result = pushed c l b w x
+  decreases x
+with pushed
+= if is_signed c l b w x then true
+  else (
+    let tb : usize = b.term in
+    let g = nth_arg l (tb + w) 0 in
+    let m = nth_arg l (tb + w) 1 in
+    let z = nth_arg l (tb + w) 2 in
+    let a = nth_arg l (tb + x) 0 in
+    let e = nth_arg l (tb + x) 1 in
+    let lo = nth_arg l (tb + g) 0 in
+    let hi = nth_arg l (tb + g) 1 in
+    let i = nth_arg l (tb + m) 0 in
+    let j = nth_arg l (tb + m) 1 in
+    is_chosen c l b w g m z && is_signed c l b z x && is_of_two c l b x 58 a e && a < x && e < x &&
+    is_of_two c l b g 18 lo hi && is_small c l b lo a && is_small c l b hi e &&
+    is_of_two c l b m 127 i j && is_pushed c l b i a && is_pushed c l b j e)
+
 let is_reckoned (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool
   ensures result = reckoned c l b q d w x y
 with reckoned
@@ -378,3 +480,33 @@ with reckoned
     let z = nth_arg l (tb + w) 0 in
     is_of_one c l b w 19 z && is_of_two c l b z 27 x y)
   else d >= 89 && d <= 92 && (is_of_two c l b w (if d = 89 then 128 else if d = 90 then 129 else if d = 91 then 130 else 131) x y || is_real_two c l b w (d + 129) x y)
+
+let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
+= let x = arg_of l (b.term + z) 0 in
+  let y = arg_of l (b.term + z) 1 in
+  let lo = arg_of l (b.term + x) 0 in
+  let hi = arg_of l (b.term + y) 1 in
+  let p : near = start l.nend s + 9 in
+  s < len c.class && c.class.[s] >= 96 && c.class.[s] <= 100 &&
+  of_two c l b z 18 x y && of_two c l b x 30 lo w && of_two c l b y 30 w hi &&
+  top c l b lo = 29 && top c l b hi = 29 &&
+  same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
+  same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
+
+let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
+  ensures result = in_type c l b z w s
+with in_type
+= if s >= len c.class then false
+  else if c.class.[s] < 96 || c.class.[s] > 100 then false
+  else (
+    let tb : usize = b.term in
+    let x = nth_arg l (tb + z) 0 in
+    let y = nth_arg l (tb + z) 1 in
+    let lo = nth_arg l (tb + x) 0 in
+    let hi = nth_arg l (tb + y) 1 in
+    let p : int{0..0x1_0000_0008} = from_row l.nend s + 9 in
+    let q : near = from_row l.nend (row l.top (tb + lo)) + 30 in
+    let r : near = from_row l.nend (row l.top (tb + hi)) + 30 in
+    is_of_two c l b z 18 x y && is_of_two c l b x 30 lo w && is_of_two c l b y 30 w hi &&
+    the_top c l b lo = 29 && the_top c l b hi = 29 &&
+    is_same_number l.names p 44 q 62 && is_same_number l.names (p + the_width l.names p + 2) 62 r 62)

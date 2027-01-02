@@ -301,6 +301,7 @@ let close (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved 
   assume moved w.[0] = false;
   let { waiters; _ } = w.[0] in
   no_more waiters;
+  assume held at;
   let m = mem_out<a> at in
   assume ready m && owner m = own;
   let slot : mutable [room_in a] = unsafe view at 1 in

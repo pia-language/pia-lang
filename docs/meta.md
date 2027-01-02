@@ -379,7 +379,7 @@ A generator is a metaprogram that reads a function's signature and contract and 
 | `param_types f` | the type of each parameter of the function `f`, as written, as a list of syntax |
 | `symbol f` | `f`'s name, with its parameters' types when the name is overloaded (`bit_floor_u16`), for naming what a generator writes for each overload |
 | `return_type f` | `f`'s return type, as written; a function without one is an error |
-| `range_of t` | the bounds `[lo; hi]` of an integer type: `u8`, `u64`, `i16`, a range `int{-2..2}`, or a type value |
+| `range_of t` | the bounds `[lo; hi]` of an integer type: `u8`, `u64`, `i16`, a range `int{-2..2}`, a type value, or a name for one of these, `let small = int{0..9}`. A distinct type, `type u8`, has none |
 | `constructors t` | the constructor names of the variant type `t` (an item, or its name), as strings |
 | `subst e n v` | the syntax `e` with every name `n` replaced by `v`: syntax, a string (a name), an integer or a bool. `n` may also be code, `` `( $s.view ) ``, which is replaced wherever the same code stands. Where `v` is a type, the type `n` is replaced too, which instantiates a generic's body. Pia has no shadowing, so this cannot capture |
 | `subst_after e p v` | the same, but leaving what `old` reads: `e` is an `ensures`, and `v` stands for the value of the parameter `p` after the call |
@@ -892,7 +892,7 @@ The function is refused, with the reason, unless:
 | --- | --- | --- |
 | an integer, `bool` | an integer, a bool | the same |
 | `[t]`, `[t; n]` of integers or `bool` | a list, or a string as its bytes | `[t; n]` as a list; a slice not yet |
-| a record of those | a list of its fields, in order | a list of its fields |
+| a record of integers, bools and such records | a list of its fields, in order | a list of its fields |
 | `borrowed mutable [t]`, `inout mutable [t]` | `arena` only | |
 
 A mutable slice is memory the function may write, so a metaprogram passes `arena`: memory mapped fresh for that call and unmapped after it, `--meta-memory` MiB (default 256) long, so `len` is that size over the element's. The pages are reserved, not committed, so only what the call touches costs memory. That is what lets library code that allocates run, `Pia.Mem`'s bump allocator over the arena and the `vec`s it lends. A variant, `option` or `result`, does not cross yet.

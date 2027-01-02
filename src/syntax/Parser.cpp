@@ -3214,8 +3214,9 @@ class Parser {
           auto f = makeNode(N::PField, loc(), std::string(expect(K::Ident, "a field name").text));
           if (accept(K::Eq))
             f->add(pattern());
-          else
-            f->add(makeNode(N::None, loc()));
+          else // `{ at }` is `{ at = at }`, so that whoever looks for the
+               // names a pattern binds finds this one too (#2578)
+            f->add(makeNode(N::PVar, f->loc, f->text));
           r->add(std::move(f));
           if (!accept(K::Semi)) break;
         }

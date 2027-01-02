@@ -250,6 +250,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   Demand pre;
   pre.call = true;
   const bool where = stated && asksWhere(stated);
+  const auto placed = where ? placesAsked(stated) : llvm::DenseSet<Value>();
   if (stated) {
     mlir::Block &entry = stated.getBody().front();
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
@@ -271,7 +272,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         pre.lengths[formal] = lengths_.lookup(actual);
         if (auto at = bytesAt(actual, views_); at.first)
           pre.alias[formal] = at;
-        if (where)
+        if (placed.contains(formal))
           pre.place[formal] = startOf(actual, views_);
         if (holdsSlices(actual.getType())) {
           if (Value lens = calleeInner(actual))

@@ -1,0 +1,106 @@
+diff --git a/src/sat/tactic/goal2sat.cpp b/src/sat/tactic/goal2sat.cpp
+--- a/src/sat/tactic/goal2sat.cpp
++++ b/src/sat/tactic/goal2sat.cpp
+@@ -75,6 +75,8 @@
+     bool                        m_default_external;
+     bool                        m_euf = false;
+     bool                        m_top_level = false;
++    // pia-lang: the SMT core's `bv.solver`, for the euf solver this makes.
++    unsigned                    m_bv_solver = UINT_MAX;
+     
+     imp(ast_manager & _m, params_ref const & p, sat::solver_core & s, atom2bool_var & map, dep2asm_map& dep2asm, bool default_external):
+         m(_m),
+@@ -94,6 +96,7 @@
+         m_ite_extra  = p.get_bool("ite_extra", true);
+         m_max_memory = megabytes_to_bytes(p.get_uint("max_memory", UINT_MAX));
+         m_euf = sp.euf() || sp.smt();
++        m_bv_solver = p.get_uint("bv.solver", UINT_MAX);
+     }
+ 
+     [[noreturn]] void throw_op_not_handled(std::string const& s) {
+@@ -646,7 +649,12 @@
+         sat::extension* ext = m_solver.get_extension();
+         euf::solver* euf = nullptr;
+         if (!ext) {
+-            euf = alloc(euf::solver, m, *this);
++            // pia-lang: a caller's `bv.solver` reaches the euf solver, so
++            // the SAT core can int-blast (2) without a global parameter.
++            params_ref ep;
++            if (m_bv_solver != UINT_MAX)
++                ep.set_uint("bv.solver", m_bv_solver);
++            euf = alloc(euf::solver, m, *this, ep);
+             m_solver.set_extension(euf);
+ #if 0
+             std::function<solver*(void)> mk_solver = [&]() {
+@@ -1036,6 +1044,7 @@
+ void goal2sat::collect_param_descrs(param_descrs & r) {
+     insert_max_memory(r);
+     r.insert("ite_extra", CPK_BOOL, "(default: true) add redundant clauses (that improve unit propagation) when encoding if-then-else formulas");
++    r.insert("bv.solver", CPK_UINT, "(default: the smt module's) bit-vector solver of the euf solver: 0 bit-blasting, 1 polysat, 2 int-blasting");
+ }
+ 
+ void goal2sat::init(ast_manager& m, params_ref const & p, sat::solver_core & t, atom2bool_var & map, dep2asm_map& dep2asm, bool default_external) {
+diff --git a/src/sat/smt/euf_model.cpp b/src/sat/smt/euf_model.cpp
+--- a/src/sat/smt/euf_model.cpp
++++ b/src/sat/smt/euf_model.cpp
+@@ -367,10 +367,12 @@
+                 continue;
+             CTRACE(euf, first, display_validation_failure(tout, mdl, n););
+             CTRACE(euf, first, display(tout));
+-            IF_VERBOSE(0, display_validation_failure(verbose_stream(), mdl, n););
++            IF_VERBOSE(10, display_validation_failure(verbose_stream(), mdl, n););
+             (void)first;
+             first = false;
+-            exit(1);
++            // pia-lang: a library must not end the process. A model that
++            // breaks the query is an error of this solve, for the caller.
++            throw default_exception("euf: the model does not satisfy the query");
+         }        
+     }
+ 
+diff --git a/src/sat/smt/intblast_solver.cpp b/src/sat/smt/intblast_solver.cpp
+--- a/src/sat/smt/intblast_solver.cpp
++++ b/src/sat/smt/intblast_solver.cpp
+@@ -491,9 +491,8 @@
+             values.setx(n->get_root_id(), bv.mk_numeral(mod(r, N), bv.get_bv_size(e)));
+             return;
+         }
+-        ctx.s().display(verbose_stream());
+-        verbose_stream() << "failed to evaluate " << mk_pp(te, m) << " " << value << "\n";
+-        UNREACHABLE();
++        // pia-lang: throw, rather than print the solver and exit.
++        throw default_exception("intblast: failed to evaluate a term in the model");
+     }
+ 
+     void solver::add_value_plugin(euf::enode* n, model& mdl, expr_ref_vector& values) {
+@@ -503,18 +502,25 @@
+         else if (to_app(n->get_expr())->get_family_id() == bv.get_family_id()) {
+             bv_rewriter rw(m);
+             expr_ref_vector args(m);
+-            for (auto arg : euf::enode_args(n))
+-                args.push_back(values.get(arg->get_root_id()));
++            for (auto arg : euf::enode_args(n)) {
++                // pia-lang: an argument whose value is not made yet, as in
++                // a model the quantifier solver asks for, was read as null.
++                expr* v = values.get(arg->get_root_id(), nullptr);
++                if (!v)
++                    throw default_exception("intblast: an argument has no value in the model");
++                args.push_back(v);
++            }
+             rw.mk_app(n->get_decl(), args.size(), args.data(), value);
+         }
+         else {
+             expr_ref bv2int(bv.mk_ubv2int(n->get_expr()), m);
+             euf::enode* b2i = ctx.get_enode(bv2int);
+-            SASSERT(b2i);
+-            VERIFY(b2i);
+             arith::arith_value av(ctx);
+             rational r;
+-            VERIFY(av.get_value(b2i->get_expr(), r));
++            // pia-lang: throw, rather than print an assertion violation to
++            // the caller's stderr and then throw, when the value is missing.
++            if (!b2i || !av.get_value(b2i->get_expr(), r))
++                throw default_exception("intblast: a term has no value in the model");
+             value = bv.mk_numeral(r, bv.get_bv_size(n->get_expr()));
+         }
+         values.set(n->get_root_id(), value);

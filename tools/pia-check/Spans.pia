@@ -1,0 +1,331 @@
+(* Pia.Check.Spans: between which two numbers what a term works out lies, by the
+   types of the names in it (ADR 0122, amendment 1).
+
+   What a division gives is stated of numbers that are no less than 0. piac says
+   it with no condition where no value of the operands' types makes one that is
+   less, such as of `x + y` for x and y of types with no sign, or of `100 - x`
+   for an x of 0 to 100. No fact need say so, since a name of the goals is in
+   its type's range on any path.
+
+   Here are both ends of a term: those of its type for a name and for an element
+   of an array, by what `kinds` has for it, the number itself for a literal, and
+   what an operator makes of the ends of its operands. No end is less than 0, and
+   a term that may be has none: a difference has ends only where the most that is
+   taken is no more than the least that it is taken from. The numbers are those
+   of Sizes.pia, of 66 bits, in sorts of 68 or more, so nothing wraps.
+
+   tests/lean/Spans.lean proves what each operator gives, and `spans_sound` in
+   tests/lean/CallFacts.lean the rule. *)
+module Pia.Check.Spans : Spans
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Forms.Forms as F { near, wide_as, the_width, breadth, the_breadth }
+import Pia.Check.Spelt.Spelt { numbers_at, are_numbers_at, inner, the_inner, deeper, the_deeper }
+import Pia.Check.Sizes.Sizes { size, digits, value, less, sum, read, the_value, the_sum, is_less }
+
+interface Spans = sig
+  (** A number no less than `lo` and no greater than `hi`, where ok. *)
+  let span = type { ok : bool; lo : size; hi : size }
+  (** No number, and no two. *)
+  let spec none : size
+  let spec nowhere : span
+  (** The ends of an index, which a length is. *)
+  let spec index : span
+  (** The number of the n digits at p. *)
+  let spec plain : (l : logic) -> (p : near) -> size
+  (** The ends of the type of numbers whose first is spelt at p. *)
+  let spec spelt : (l : logic) -> (p : near) -> span
+  (** Those of a number of the type s - 1, or where s is 0xffff_ffff, of a length.
+      With 0xffff_fffe it is how long the slices in a buffer are. *)
+  let spec by_name : (c : core) -> (l : logic) -> (s : u32) -> span
+  let the_by_name : (c : core) -> (l : logic) -> (s : u32) -> span
+    ensures result = by_name c l s
+  (** Those of a number that is d deep in what a buffer of the type s - 1 has. *)
+  let spec by_part : (c : core) -> (l : logic) -> (s : u32) -> (d : u32) -> span
+  (** Those of either of two. *)
+  let spec joined : (a : span) -> (b : span) -> span
+  let spec added : (a : span) -> (b : span) -> span
+  (** Those of a less b. *)
+  let spec taken : (a : span) -> (b : span) -> span
+  let spec times : (a : span) -> (b : span) -> span
+  let spec divided : (a : span) -> (b : span) -> span
+  let spec remains : (a : span) -> (b : span) -> span
+  (** What the operator of the class k makes of two. *)
+  let spec worked : (k : u8) -> (a : span) -> (b : span) -> span
+  (** The ends of each number that is d deep in the term t, by no more than n
+      operators. *)
+  let spec ends : (c : core) -> (l : logic) -> (kinds : [u32]) -> (tb : u32) -> (t : u32) -> (d : u32) -> (n : u32) -> span
+  (** Term r of a row, whose terms start at kb, says that a constant is no less
+      than a literal, or no greater, or greater, and that is so of any number
+      between the ends of what stands for it. *)
+  let spec spanned : (c : core) -> (l : logic) -> (kinds : [u32]) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (r : u32) -> bool
+  let is_spanned : (c : core) -> (l : logic) -> (kinds : [u32]) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (r : u32) -> bool
+    ensures result = spanned c l kinds subst off kb tb r
+end
+
+let spec none : size = { ok = false; big = 0; top = 0 }
+
+let spec nowhere : span = { ok = false; lo = none; hi = none }
+
+let no_span () : span
+  ensures result = nowhere
+= { ok = false; lo = { ok = false; big = 0; top = 0 }; hi = { ok = false; big = 0; top = 0 } }
+
+let spec plain (l : logic) (p : near) : size @opaque
+= let n = wide_as l.names p in
+  if n = 0 || p > 0x1_0000_1100 then none else digits l.names p n 0 0
+
+let the_plain (l : logic) (p : near) : size
+  ensures result = plain l p
+with plain
+= let n = the_width l.names p in
+  if n = 0 || p > 0x1_0000_1100 then { ok = false; big = 0; top = 0 } else read l.names p n 0 0
+
+let spec spelt (l : logic) (p : near) : span @opaque
+= let n = wide_as l.names p in
+  if p > 0x1_0000_1000 || flag l.names (p + n) <> 44 || flag l.names (p + n + 1) <> 32 then nowhere
+  else (
+    let a = plain l p in
+    let b = plain l (p + n + 2) in
+    { ok = a.ok && b.ok; lo = a; hi = b })
+
+let the_spelt (l : logic) (p : near) : span
+  ensures result = spelt l p
+with spelt
+= let n = the_width l.names p in
+  if p > 0x1_0000_1000 then no_span ()
+  else if mark l.names (p + n) <> 44 || mark l.names (p + n + 1) <> 32 then no_span ()
+  else (
+    let a = the_plain l p in
+    let b = the_plain l (p + n + 2) in
+    { ok = a.ok && b.ok; lo = a; hi = b })
+
+let spec index : span
+= { ok = true; lo = { ok = true; big = 0; top = 0 }; hi = { ok = true; big = 0; top = 0xffff_ffff_ffff_ffff } }
+
+let any_index () : span
+  ensures result = index
+= { ok = true; lo = { ok = true; big = 0; top = 0 }; hi = { ok = true; big = 0; top = 0xffff_ffff_ffff_ffff } }
+
+let spec by_name (c : core) (l : logic) (s : u32) : span @opaque
+= let q = flag c.class (s -| 1) in
+  if s = max u32 then index
+  else if s = 0 || s = max u32 - 1 then nowhere
+  else if q >= 96 && q <= 100 then spelt l (start l.nend (s -| 1) + 9)
+  else if q = 94 then index
+  else nowhere
+
+let the_by_name (c : core) (l : logic) (s : u32) : span
+  ensures result = by_name c l s
+with by_name
+= if s = max u32 then any_index ()
+  else if s = 0 || s = max u32 - 1 then no_span ()
+  else (
+    let q = mark c.class (s -| 1) in
+    if q >= 96 && q <= 100 then the_spelt l (from_row l.nend (s -| 1) + 9)
+    else if q = 94 then any_index ()
+    else no_span ())
+
+let spec by_part (c : core) (l : logic) (s : u32) (d : u32) : span @opaque
+= let p = deeper l.names (inner c l (s -| 1)) d in
+  let q = flag c.class (s -| 1) in
+  if s = max u32 - 1 then (if d = 0 then index else nowhere)
+  else if s <> 0 && (q = 107 || q = 109 || q = 202) && p <= 0x1_0000_0ff0 && numbers_at l.names p then spelt l (p + 9) else nowhere
+
+let the_by_part (c : core) (l : logic) (s : u32) (d : u32) : span
+  ensures result = by_part c l s d
+with by_part
+= if s = 0 then no_span ()
+  else if s = max u32 - 1 then (if d = 0 then any_index () else no_span ())
+  else (
+    let q = mark c.class (s -| 1) in
+    if q <> 107 && q <> 109 && q <> 202 then no_span ()
+    else (
+      let p = the_deeper l.names (the_inner c l (s -| 1)) d in
+      if p <= 0x1_0000_0ff0 && are_numbers_at l.names p then the_spelt l (p + 9) else no_span ()))
+
+let spec joined (a : span) (b : span) : span @opaque
+= if a.ok && b.ok then { ok = true; lo = (if less b.lo a.lo then b.lo else a.lo); hi = (if less a.hi b.hi then b.hi else a.hi) } else nowhere
+
+let the_joined (a : span) (b : span) : span
+  ensures result = joined a b
+with joined
+= if a.ok && b.ok then { ok = true; lo = (if is_less b.lo a.lo then b.lo else a.lo); hi = (if is_less a.hi b.hi then b.hi else a.hi) } else no_span ()
+
+let spec added (a : span) (b : span) : span @opaque
+= let x = sum a.lo b.lo in
+  let y = sum a.hi b.hi in
+  if a.ok && b.ok && x.ok && y.ok then { ok = true; lo = x; hi = y } else nowhere
+
+let the_added (a : span) (b : span) : span
+  ensures result = added a b
+with added
+= if a.ok = false || b.ok = false then no_span ()
+  else (
+    let x = the_sum a.lo b.lo in
+    let y = the_sum a.hi b.hi in
+    if x.ok && y.ok then { ok = true; lo = x; hi = y } else no_span ())
+
+(* What is left of a where b is taken from it: of 64 bits each. *)
+let spec taken (a : span) (b : span) : span @opaque
+= if a.ok && b.ok && a.hi.big = 0 && b.hi.big = 0 && a.lo.big = 0 && b.lo.big = 0 && b.hi.top <= a.lo.top && b.lo.top <= a.hi.top then
+    { ok = true; lo = { ok = true; big = 0; top = a.lo.top - b.hi.top }; hi = { ok = true; big = 0; top = a.hi.top - b.lo.top } }
+  else nowhere
+
+let the_taken (a : span) (b : span) : span
+  ensures result = taken a b
+with taken
+= if a.ok && b.ok && a.hi.big = 0 && b.hi.big = 0 && a.lo.big = 0 && b.lo.big = 0 && b.hi.top <= a.lo.top && b.lo.top <= a.hi.top then
+    { ok = true; lo = { ok = true; big = 0; top = a.lo.top - b.hi.top }; hi = { ok = true; big = 0; top = a.hi.top - b.lo.top } }
+  else no_span ()
+
+(* Where the greatest of each is of 32 bits. *)
+let spec times (a : span) (b : span) : span @opaque
+= if a.ok && b.ok && a.hi.big = 0 && b.hi.big = 0 && a.hi.top <= 0xffff_ffff && b.hi.top <= 0xffff_ffff && a.lo.big = 0 && b.lo.big = 0 &&
+     a.lo.top <= 0xffff_ffff && b.lo.top <= 0xffff_ffff then
+    { ok = true; lo = { ok = true; big = 0; top = a.lo.top * b.lo.top }; hi = { ok = true; big = 0; top = a.hi.top * b.hi.top } }
+  else nowhere
+
+let product (a : int{0..0xffff_ffff}) (b : int{0..0xffff_ffff}) : u64
+  ensures result = a * b
+= a * b
+
+let the_times (a : span) (b : span) : span
+  ensures result = times a b
+with times
+= if a.ok && b.ok && a.hi.big = 0 && b.hi.big = 0 && a.hi.top <= 0xffff_ffff && b.hi.top <= 0xffff_ffff && a.lo.big = 0 && b.lo.big = 0 &&
+     a.lo.top <= 0xffff_ffff && b.lo.top <= 0xffff_ffff then
+    { ok = true; lo = { ok = true; big = 0; top = product a.lo.top b.lo.top }; hi = { ok = true; big = 0; top = product a.hi.top b.hi.top } }
+  else no_span ()
+
+(* By a number that is greater than 0. The least is not worked out. *)
+let spec divided (a : span) (b : span) : span @opaque
+= if a.ok && b.ok && a.hi.big = 0 && b.lo.big = 0 && b.lo.top <> 0 then
+    { ok = true; lo = { ok = true; big = 0; top = 0 }; hi = { ok = true; big = 0; top = a.hi.top / b.lo.top } }
+  else nowhere
+
+let the_divided (a : span) (b : span) : span
+  ensures result = divided a b
+with divided
+= if a.ok && b.ok && a.hi.big = 0 && b.lo.big = 0 && b.lo.top <> 0 then
+    { ok = true; lo = { ok = true; big = 0; top = 0 }; hi = { ok = true; big = 0; top = a.hi.top / b.lo.top } }
+  else no_span ()
+
+let spec remains (a : span) (b : span) : span @opaque
+= if a.ok && b.ok && b.hi.big = 0 && b.lo.big = 0 && b.lo.top <> 0 && b.hi.top <> 0 then
+    { ok = true; lo = { ok = true; big = 0; top = 0 };
+      hi = (if a.hi.big = 0 && a.hi.top < b.hi.top then a.hi else { ok = true; big = 0; top = b.hi.top - 1 }) }
+  else nowhere
+
+let the_remains (a : span) (b : span) : span
+  ensures result = remains a b
+with remains
+= if a.ok && b.ok && b.hi.big = 0 && b.lo.big = 0 && b.lo.top <> 0 && b.hi.top <> 0 then
+    { ok = true; lo = { ok = true; big = 0; top = 0 };
+      hi = (if a.hi.big = 0 && a.hi.top < b.hi.top then a.hi else { ok = true; big = 0; top = b.hi.top - 1 }) }
+  else no_span ()
+
+let spec worked (k : u8) (a : span) (b : span) : span @opaque
+= if k = 42 then added a b else if k = 43 then taken a b else if k = 58 then times a b
+  else if k = 40 then divided a b else if k = 44 then remains a b else nowhere
+
+let the_worked (k : u8) (a : span) (b : span) : span
+  ensures result = worked k a b
+with worked
+= if k = 42 then the_added a b else if k = 43 then the_taken a b else if k = 58 then the_times a b
+  else if k = 40 then the_divided a b else if k = 44 then the_remains a b else no_span ()
+
+let rec spec ends (c : core) (l : logic) (kinds : [u32]) (tb : u32) (t : u32) (d : u32) (n : u32) : span @opaque
+  decreases n
+= let base : usize = tb in
+  let a = base + t in
+  let q = means c.class l.top a in
+  let g = arg_of l a 0 in
+  let h = arg_of l a 1 in
+  let b : F.base = { op = 0; term = tb; value = 0 } in
+  if d = 0 && breadth c l b t = 0 then nowhere
+  else if q = 22 then (if d = 0 then by_name c l (get kinds (get l.top a)) else by_part c l (get kinds (get l.top a)) (d - 1))
+  else if q = 29 then (let v = value l (get l.top a) in if d = 0 && v.ok then { ok = true; lo = v; hi = v } else nowhere)
+  else if n = 0 then nowhere
+  else if q = 36 then (if takes l a 3 then joined (ends c l kinds tb h d (n - 1)) (ends c l kinds tb (arg_of l a 2) d (n - 1)) else nowhere)
+  else if q = 37 then (if takes l a 2 && d < 8 then ends c l kinds tb g (d + 1) (n - 1) else nowhere)
+  else if q = 38 then (if takes l a 3 && d <> 0 then joined (ends c l kinds tb g d (n - 1)) (ends c l kinds tb (arg_of l a 2) (d - 1) (n - 1)) else nowhere)
+  else if q = 39 then (if takes l a 1 && d <> 0 then ends c l kinds tb g (d - 1) (n - 1) else nowhere)
+  else if d <> 0 || takes l a 2 = false then nowhere
+  else if q = 42 && means c.class l.top (base + h) = 43 then
+    (if takes l (base + h) 1 then worked 43 (ends c l kinds tb g 0 (n - 1)) (ends c l kinds tb (arg_of l (base + h) 0) 0 (n - 1)) else nowhere)
+  else if q = 42 || q = 58 || q = 40 || q = 44 then worked q (ends c l kinds tb g 0 (n - 1)) (ends c l kinds tb h 0 (n - 1))
+  else nowhere
+
+let rec the_ends (c : core) (l : logic) (kinds : [u32]) (tb : u32) (t : u32) (d : u32) (n : u32) : span
+  ensures result = ends c l kinds tb t d n
+  decreases n
+with ends
+= let base : usize = tb in
+  let a = base + t in
+  let q = meaning c.class l.top a in
+  let b : F.base = { op = 0; term = tb; value = 0 } in
+  if d = 0 && the_breadth c l b t = 0 then no_span ()
+  else if q = 22 then (
+    let s = row kinds (row l.top a) in
+    if d = 0 then the_by_name c l s else the_by_part c l s (d - 1))
+  else if q = 29 then (
+    if d <> 0 then no_span ()
+    else (
+      let v = the_value l (row l.top a) in
+      if v.ok then { ok = true; lo = v; hi = v } else no_span ()))
+  else if n = 0 then no_span ()
+  else (
+    let g = nth_arg l a 0 in
+    let h = nth_arg l a 1 in
+    if q = 36 then (if is_takes l a 3 then the_joined (the_ends c l kinds tb h d (n - 1)) (the_ends c l kinds tb (nth_arg l a 2) d (n - 1)) else no_span ())
+    else if q = 37 then (if is_takes l a 2 && d < 8 then the_ends c l kinds tb g (d + 1) (n - 1) else no_span ())
+    else if q = 38 then (if is_takes l a 3 && d <> 0 then the_joined (the_ends c l kinds tb g d (n - 1)) (the_ends c l kinds tb (nth_arg l a 2) (d - 1) (n - 1)) else no_span ())
+    else if q = 39 then (if is_takes l a 1 && d <> 0 then the_ends c l kinds tb g (d - 1) (n - 1) else no_span ())
+    else if d <> 0 || is_takes l a 2 = false then no_span ()
+    else if q = 42 && meaning c.class l.top (base + h) = 43 then
+      (if is_takes l (base + h) 1 then the_worked 43 (the_ends c l kinds tb g 0 (n - 1)) (the_ends c l kinds tb (nth_arg l (base + h) 0) 0 (n - 1)) else no_span ())
+    else if q = 42 || q = 58 || q = 40 || q = 44 then the_worked q (the_ends c l kinds tb g 0 (n - 1)) (the_ends c l kinds tb h 0 (n - 1))
+    else no_span ())
+
+let spec spanned (c : core) (l : logic) (kinds : [u32]) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) : bool @opaque
+= let k = means c.class l.top (kb + r) in
+  let a = arg_of l (kb + r) 0 in
+  let b = arg_of l (kb + r) 1 in
+  let x = get subst (off + a) in
+  let y = get subst (off + b) in
+  let low = value l (get l.top (kb + a)) in
+  let high = value l (get l.top (kb + b)) in
+  takes l (kb + r) 2 &&
+  (k = 30 && means c.class l.top (kb + a) = 29 && y <> 0 && low.ok &&
+   (let e = ends c l kinds tb (y -| 1) 0 8 in e.ok && less e.lo low = false) ||
+   k = 30 && means c.class l.top (kb + b) = 29 && x <> 0 && high.ok &&
+   (let e = ends c l kinds tb (x -| 1) 0 8 in e.ok && less high e.hi = false) ||
+   k = 34 && means c.class l.top (kb + b) = 29 && x <> 0 && high.ok &&
+   (let e = ends c l kinds tb (x -| 1) 0 8 in e.ok && less high e.lo))
+
+let is_spanned (c : core) (l : logic) (kinds : [u32]) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) : bool
+with spanned
+= let at : usize = off in
+  let base : usize = kb in
+  let p = base + r in
+  let k = meaning c.class l.top p in
+  if (k <> 30 && k <> 34) || is_takes l p 2 = false then false
+  else (
+    let a = nth_arg l p 0 in
+    let b = nth_arg l p 1 in
+    let x = row subst (at + a) in
+    let y = row subst (at + b) in
+    let here : bool =
+      (if k <> 30 || y = 0 || meaning c.class l.top (base + a) <> 29 then false
+       else (
+         let low = the_value l (row l.top (base + a)) in
+         let e = the_ends c l kinds tb (y -| 1) 0 8 in
+         low.ok && e.ok && is_less e.lo low = false)) in
+    if here then true
+    else if x = 0 || meaning c.class l.top (base + b) <> 29 then false
+    else (
+      let high = the_value l (row l.top (base + b)) in
+      let e = the_ends c l kinds tb (x -| 1) 0 8 in
+      high.ok && e.ok && (if k = 30 then is_less high e.hi = false else is_less high e.lo)))

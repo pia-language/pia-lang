@@ -2151,7 +2151,8 @@ EffectGraph effectGraph(const Node &resolved) {
       const bool code = n.kind == N::Param && !n.kids.empty() &&
                         n.kids[0]->kids.size() > 1 &&
                         n.kids[0]->kids[1]->kind != N::ArrowType;
-      if (n.kind == N::PVar || code || (n.kind == N::LetIn && !known))
+      if (n.kind == N::PVar || n.kind == N::PAs || code ||
+          (n.kind == N::LetIn && !known))
         values.insert(n.text);
       return true;
     });

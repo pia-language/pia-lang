@@ -1,0 +1,28 @@
+(* A `requires` that calls a function which reads which slots are empty: of two
+   buffers, where the goals have another name for the second one's slots than the
+   contract, of records with two fields, whose slices are as long as each other,
+   and in an instance of a generic, which has no goal of its own. *)
+let one = type { n : u32 } @linear
+
+let two = type { n : u32; b : u8 } @linear
+
+let spec empty_at (t : type) (xs : [t]) (i : usize) : bool
+  requires i < len xs
+= moved xs.[i]
+
+let pass (t : type) (xs : inout mutable [t]) (ys : inout mutable [t]) (i : usize) : unit
+  requires i < len xs && i < len ys && empty_at xs i = false && empty_at ys i
+  ensures len xs = old (len xs) && len ys = old (len ys)
+  ensures empty_at xs i && empty_at ys i = false
+= let x = xs.[i] in
+  ys.[i] <- x
+
+let pass_one (xs : inout mutable [one]) (ys : inout mutable [one]) (i : usize) : unit
+  requires i < len xs && i < len ys && empty_at xs i = false && empty_at ys i
+  ensures empty_at xs i && empty_at ys i = false
+= pass xs ys i
+
+let pass_two (xs : inout mutable [two]) (ys : inout mutable [two]) (i : usize) : unit
+  requires i < len xs && i < len ys && empty_at ys i && empty_at xs i = false
+  ensures empty_at xs i && empty_at ys i = false
+= pass xs ys i

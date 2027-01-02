@@ -1,0 +1,22 @@
+(* Claims about each element of a buffer beside another claim, for
+   raised_test.sh: a `requires` that joins one with a length, and a loop's
+   invariant that says one on a condition of its own. *)
+module Joined
+
+let third (xs : [u8]) : u8
+  requires len xs > 2 && (forall (i in 0 .. len xs). xs.[i] < 7)
+  ensures result < 7
+= xs.[2]
+
+let pass (ys : [u8]) : u8
+  requires len ys > 2 && (forall (i in 0 .. len ys). ys.[i] < 7)
+  ensures result < 7
+= third ys
+
+let all_small (xs : [u8]) : bool
+  ensures result ==> (forall (i in 0 .. len xs). xs.[i] < 7)
+= let ok : mutable bool = true in
+  for i in 0 .. len xs
+    invariant ok ==> (forall (j in 0 .. i). xs.[j] < 7)
+  do if xs.[i] >= 7 then ok <- false else () done;
+  ok

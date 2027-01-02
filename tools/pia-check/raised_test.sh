@@ -83,6 +83,45 @@ doubly=${77}
 elsewhere=${78}
 earlier=${79}
 stacked=${80}
+recalled=${81}
+hollow=${82}
+deep=${83}
+factors=${84}
+sliced=${85}
+handed_on=${86}
+relaid=${87}
+either_cut=${88}
+asked_of_part=${89}
+cut_when_called=${90}
+chained=${91}
+joined=${92}
+turned=${93}
+each_of_slice=${94}
+unread=${95}
+like_shaped=${96}
+typed_sums=${97}
+by_round=${98}
+by_steps=${99}
+signed_index=${100}
+squares=${101}
+floats=${102}
+floated=${103}
+dividends=${104}
+shift_kept=${105}
+inner_while=${106}
+sieve=${107}
+vector_push=${108}
+given_slice=${109}
+called_under=${110}
+below_zero=${111}
+called_in_loop=${112}
+called_in_spec=${113}
+evened=${114}
+remainders=${115}
+passed_rows=${116}
+kept_rows=${117}
+put_last=${118}
+held_slices=${119}
 
 asks() {
   said "$1" "$line"
@@ -295,16 +334,16 @@ fi
 
 # The same of what a buffer has after a write: what was stored, the choice of
 # what two branches left, and what it had where a branch, a loop or a call has
-# only to do with another. No rule says what a view of it leaves there.
+# only to do with another. A write through a slice of it is one of the buffer's own.
 if turn; then
   core=$tmp/written.core
   "$piac" --verify --no-lint --core-file="$core" "$written" >/dev/null ||
     fail "piac, on written"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of writes ask what the code says, not 16"
-  renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14" \
-    "scf.yield 14" "func.call 15"
-  code 16 38 7 87
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of writes ask what the code says, not 17"
+  renamed "smt.array.store 13" "pia.store 3" "smt.ite 16" "scf.if 12" "scf.for 15" \
+    "scf.yield 15" "func.call 16"
+  code 17 40 7 95
 fi
 
 # The same of how many bits of a number are 1, and how many are 0 before the
@@ -345,7 +384,10 @@ if turn; then
     fail "piac, on always"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 20"
-  renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 19"
+  renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 20"
+  # By another name for what `count` gives the goal still follows from what its
+  # contract says, and that is then what nobody has shown.
+  expect 0 "$tmp/bad.core" "1 more say something else, such as what a result is of what a call is given"
   code 20 30 3 72
 fi
 
@@ -487,8 +529,8 @@ if turn; then
     LC_ALL=C sed "s/int.cmp pred=${op% *}/int.cmp pred=0/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "${op#* }" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another comparison than ${op% *}, not ${op#* }"
   done
-  LC_ALL=C sed 's/value="3"/value="2"/g' "$core" >"$tmp/bad.core"
-  [ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 2 for 3, not 2"
+  LC_ALL=C sed 's/value="3"/value="4"/g' "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 4 for 3, not 2"
 fi
 
 # What calls assume that a function `ensures` is what its goals claim, for each
@@ -502,7 +544,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   expect 0 "$core" "0 more are of one that is proved another way"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-  code 9 28 19 54
+  code 9 26 18 54
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
   # A clause that the code of its `ensures` says needs none of the goal's terms.
   wanted 9 $((facts + $(word 6))) "$(word 6)" 9
@@ -520,7 +562,8 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
   renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
-  code 5 12 8 14
+  # What the loop leaves in `low` is known from the loop too, so its term is not needed.
+  code 5 11 8 14
 fi
 
 # The same where there is no goal to look at, as the claim is what the code says,
@@ -533,8 +576,8 @@ if turn; then
   line=" promises that calls rely on are what a goal of the function called claims"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are what a goal or the code says, not 10"
-  renamed "func.call 8" "func.return 9" "smt.apply_func 9"
-  code 10 30 16 28
+  renamed "func.call 9" "func.return 10" "smt.apply_func 9"
+  code 10 27 16 28
 fi
 
 # The same of a contract in more bits than its function's goals have, which are
@@ -793,9 +836,9 @@ if turn; then
   "$piac" --verify --no-lint --core-file="$core" "$rows" >/dev/null ||
     fail "piac, on rows"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of rows ask what the code says, not 17"
-  renamed "pia.load 1" "pia.len 10"
-  code 17 42 10 78
+  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of rows ask what the code says, not 16"
+  renamed "pia.load 1" "pia.len 9"
+  code 16 40 10 76
 fi
 
 # A module's atomic cells are as many as its state's type says, and what `old`
@@ -887,11 +930,11 @@ if turn; then
   expect 0 "$core" "1 more may not, for all that the rules here show"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals of slices of records ask what the code says, not 10"
   renamed "pia.slice 1" "func.call 5" "func.return 10"
-  code 10 29 11 55
+  code 10 29 10 55
   line=" calls pass, and get back, slices of one length"
   [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls pass slices of one length, not 3"
   renamed "pia.slice 0" "func.return 1"
-  code 3 0 8 12
+  code 3 0 6 12
 fi
 
 # Where a slice ends is its start and its length together, a sum that may go round
@@ -947,7 +990,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   renamed "pia.to_bits 2" "smt.bv.concat 2" "smt.bv<0> : !smt.bv<36> 4" \
     "smt.bv<0> : !smt.bv<4> 4" "smt.bv<0> : !smt.bv<100> 4"
-  code 5 8 1 55
+  code 5 11 1 55
 fi
 
 # What goals take a function of a specification to mean is what its code gives.
@@ -962,7 +1005,7 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of defined are what the code gives, not 5"
-  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 2> 5"; do
+  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 6> 5"; do
     set -- $change
     LC_ALL=C sed "s/#smt.bv<$1/#smt.bv<$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
@@ -985,8 +1028,8 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   [ "$goals $(asks "$core")" = "15 3" ] ||
     fail "$goals $(asks "$core") goals and facts of computed are what the code gives, not 15 3"
-  for change in "bv<301/bv<302 12 2" "bv<601/bv<602 10 2" "bv<888/bv<777 15 2" \
-    "bv<43/bv<41 14 3" "bv<47/bv<46 14 3" "int<601, 1300/int<000, 1300 13 2" \
+  for change in "bv<301/bv<302 12 2" "bv<601/bv<602 10 2" "bv<888/bv<887 15 2" \
+    "bv<43/bv<42 14 3" "bv<47/bv<46 14 3" "int<601, 1300/int<000, 1300 13 2" \
     "int<41, 49/int<00, 49 14 3" "int<0, 65535/int<1, 65535 13 1" \
     "pia.array_of/pia.array_if 15 0"; do
     want=${change#"${change% * *}" }
@@ -1010,10 +1053,11 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") facts of matched are what the code gives, not 10"
-  for change in "node.Leaf.0/node.Leaf.1 7" "node.Many.1/node.Many.0 7" "node.Many.0/node.Many.1 8" \
-    "node.tag/node.tog 7" "buf0.at/buf0.of 8" 'ctor="Leaf"/ctor="Many" 7' 'ctor="Many"/ctor="Leaf" 7' \
+  for change in "node.Leaf.0/node.Leaf.1 7" "node.Many.1/node.Many.0 7" \
+    "node.tag/node.tog 7" "buf0.at/buf0.of 8" 'ctor="Leaf"/ctor="Many" 7' \
     "f32.to_real/f64.to_real 9" "bv<115>/bv<114> 9" "bv<4294967296>/bv<4294967295> 9" "rest!len/rest!lem 9"; do
-    LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+    names=${change% *}
+    swapped "${names%/*}" "${names#*/}"
     [ "$(asks "$tmp/bad.core")" = "${change##* }" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives after ${change% *}, not ${change##* }"
   done
@@ -1031,7 +1075,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of loose are what the code gives, not 6"
   for change in "int.constant=7777 int.constant=7778 5" "int.constant=5555 int.constant=5554 5" \
-    "int.cmp=3 int.cmp=2 5" "bv<40> bv<41> 5" "bv<77> bv<78> 5" \
+    "int.cmp=3 int.cmp=4 5" "bv<40> bv<41> 5" "bv<77> bv<78> 5" \
     "bv<18446744073709551615> bv<18446744073709551614> 4"; do
     set -- $change
     was=$(echo "$1" | sed 's/cmp=/cmp pred=/;s/constant=/constant value=/')
@@ -1063,7 +1107,7 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") facts of vowed are what the code gives, not 9"
-  for change in "bv<3> bv<2> 8" "bv<40> bv<41> 7" "bv<1000> bv<1001> 7" "bv<5555> bv<5556> 7"; do
+  for change in "bv<3> bv<4> 8" "bv<40> bv<41> 7" "bv<1000> bv<1001> 7" "bv<5555> bv<5556> 7"; do
     set -- $change
     LC_ALL=C sed "s/smt\.$1/smt.$2/g;s/#$1/#$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
@@ -1108,7 +1152,7 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") facts of thrice are what the code gives, not 2"
-  for change in "bv<11> bv<12>" "bv<13> bv<14>" "bv<17> bv<16>" "bv<3> bv<2>" 'record<"t"> record<"u">'; do
+  for change in "bv<11> bv<12>" "bv<13> bv<14>" "bv<17> bv<16>" "bv<3> bv<4>" 'record<"t"> record<"u">'; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = 1 ] ||
@@ -1206,10 +1250,10 @@ if turn; then
   expect 0 "$core" "0 more say something else"
   expect 0 "$core" "0 more are taken on the compiler's word"
   [ "$(asks "$core")" = 39 ] || fail "$(asks "$core") facts of parts are what the code gives, not 39"
-  for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 36" "spec.divided!1 spec.divided!0 36" \
-    "spec.divided spec.dividee 33" "pia.rem pia.div 38" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 37"; do
+  for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 35" "spec.divided!1 spec.divided!0 36" \
+    "spec.divided spec.dividee 33" "pia.rem pia.div 35" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 35"; do
     set -- $change
-    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    swapped "$1" "$2"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
@@ -1273,7 +1317,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") facts of anywhere are what the code gives, not 9"
   for change in "spec.fits spec.fitz 7" "spec.inner spec.innes 6" "spec.ordered spec.orderef 7" \
-    "spec.gone_at spec.gone_au 7" "bv<77> bv<76> 8" "bv<1> bv<2> 6" "smt.implies smt.impliet 5"; do
+    "spec.gone_at spec.gone_au 7" "bv<77> bv<76> 8" "bv<1> bv<3> 6" "smt.implies smt.impliet 5"; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
@@ -1331,7 +1375,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
   renamed "func.return 2" "scf.yield 3" "scf.if 3" "smt.ite 4"
-  code 6 14 17 21
+  code 6 14 17 24
 fi
 # What `old` is of is read as it was when the function was called, also where a
 # goal has what the function that is called in it gives, not a name for that.
@@ -1411,7 +1455,7 @@ if turn; then
   expect 0 "$core" "0 more may be more than a call is asked for"
   for change in "s/int.constant value=77 /int.constant value=66 /g" \
     "s/bv<33>/bv<32>/g" "s/bv<44>/bv<45>/g" "s/bv<16>/bv<32>/g" \
-    "s/bv<8>/bv<4>/g" "s/bv<3>/bv<2>/g" "s/array<3 x/array<2 x/g" \
+    "s/bv<8>/bv<7>/g" "s/bv<3>/bv<7>/g" "s/array<3 x/array<2 x/g" \
     "s/bv<5>/bv<7>/g"; do
     LC_ALL=C sed "$change" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
@@ -1434,7 +1478,7 @@ if turn; then
     expect 0 "$tmp/bad.core" "${change%% *} more may be more than a call is asked for"
   done
   # What it gives is its own code's, though.
-  LC_ALL=C sed "s/bv<5>/bv<4>/g" "$core" >"$tmp/bad.core"
+  LC_ALL=C sed "s/bv<5>/bv<6>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "5 facts of what a function in a specification means"
 fi
 # piac writes a quantifier that calls a function at a sum, `n + i`, over the sum.
@@ -1462,8 +1506,8 @@ if turn; then
   expect 0 "$core" "20 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
-  for change in "2 s/bv<300>/bv<301>/g" "2 s/bv<2>/bv<3>/g" \
-    "1 s/bv<3>/bv<2>/g" "1 s/value=3 /value=2 /g" "2 s/value=300 /value=301 /g" \
+  for change in "2 s/bv<300>/bv<301>/g" "2 s/bv<2>/bv<9>/g" \
+    "1 s/bv<3>/bv<5>/g" "1 s/value=3 /value=4 /g" "2 s/value=300 /value=301 /g" \
     "5 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
@@ -1478,12 +1522,760 @@ if turn; then
   expect 0 "$core" "17 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
-  for change in "1 s/bv<5>/bv<6>/g" "2 s/bv<3>/bv<4>/g" "1 s/bv<7>/bv<6>/g" \
-    "2 s/value=3 /value=4 /g" "12 s/value=1 /value=0 /g" \
+  for change in "1 s/bv<5>/bv<6>/g" "2 s/bv<3>/bv<6>/g" "1 s/bv<7>/bv<6>/g" \
+    "2 s/value=3 /value=5 /g" "12 s/value=1 /value=5 /g" \
     "4 s/smt.array.store/smt.array.stare/g" "12 s/pia.store/pia.stare/g" \
     "4 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
   done
+fi
+# `old` of a call is what the function called gives of what its arguments were
+# when this one was called, with each in its place.
+if turn; then
+  core=$tmp/recalled.core
+  "$piac" --verify --no-lint --core-file="$core" "$recalled" >/dev/null ||
+    fail "piac, on recalled"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  for change in "1 s/spec.num/spec.nun/g" "2 s/spec.nth/spec.nti/g" \
+    "5 s/bv<2>/bv<4>/g" "5 s/value=2 /value=4 /g" \
+    "6 s/pia_contract.old/pia_contract.odd/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
+  done
+fi
+# What a `requires` says of which slots are empty through a call, of two buffers,
+# of slices that are fields of one and in an instance, which has no goal.
+if turn; then
+  core=$tmp/hollow.core
+  "$piac" --verify --no-lint --core-file="$core" "$hollow" >/dev/null ||
+    fail "piac, on hollow"
+  expect 0 "$core" "23 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more may ask for less"
+  expect 0 "$core" "8 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "9 calls pass, and get back, slices of one length where that is taken for so"
+  for change in "2 s/spec.empty_at<two>/spec.empty_at<twi>/g" \
+    "2 s/spec.empty_at<one>/spec.empty_at<onf>/g" "5 s/predicate=0/predicate=1/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more may be more than a call is asked for"
+  done
+  # A call that passes the field of another slice of records is not one of them.
+  line=" calls pass, and get back, slices of one length"
+  code 9 0 6 15
+fi
+
+# A `requires` about an element three or four buffers deep, and that of a function for
+# one target, which may take each value of the target to be what gives it there. With
+# the name of another function for the value, the contract is no longer what is asked.
+if turn; then
+  core=$tmp/deep.core
+  # The function is proved only for its own target, whatever this machine is.
+  "$piac" --verify --no-lint --target=x86_64-unknown-linux-gnu --core-file="$core" "$deep" >/dev/null ||
+    fail "piac, on deep"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  LC_ALL=C sed "s/const Target.page_size/const Target.page_sizf/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
+  line=" preconditions that goals may assume are what the code asks of a call"
+  code 4 4 11 95
+fi
+
+# A product of numbers so near 0 that it cannot wrap, which a goal reads as a whole
+# number factor by factor, also where one factor is a product itself.
+if turn; then
+  core=$tmp/factors.core
+  "$piac" --verify --no-lint --core-file="$core" "$factors" >/dev/null ||
+    fail "piac, on factors"
+  expect 0 "$core" "5 goals ask what the rules here say of the code"
+  expect 0 "$core" "2 promises that calls rely on are what a goal of the function called claims"
+  line=" goals ask what the rules here say of the code"
+  code 5 11 0 28
+fi
+
+# Elements read and written through slices that a function makes itself: a goal asks
+# for the buffer's own element, so much further on. With another offset in the goals
+# they are of another element, and those that read one do not count.
+if turn; then
+  core=$tmp/sliced.core
+  "$piac" --verify --no-lint --core-file="$core" "$sliced" >/dev/null ||
+    fail "piac, on sliced"
+  expect 0 "$core" "30 goals ask what the rules here say of the code"
+  expect 0 "$core" "4 promises that calls rely on are what a goal of the function called claims"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<6>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "24 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 30 60 14 142
+fi
+
+# What a slice that is given to a call, and the buffer it is cut from, have before and
+# after it: every such fact is shown, also where a record's fields give four slices with
+# the same ends. Where the facts are of a slice with other ends, they are not.
+if turn; then
+  core=$tmp/handed_on.core
+  "$piac" --verify --no-lint --core-file="$core" "$handed_on" >/dev/null ||
+    fail "piac, on handed_on"
+  expect 0 "$core" "27 goals ask what the rules here say of the code"
+  expect 0 "$core" "19 more say of an element of a buffer what each value stored there is, or of a view which elements it has"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<4>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "12 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 27 54 11 181
+fi
+
+# An element replaced by another slice is that slice when it is read: not with another
+# index in the goals, which is then of an element that nothing here stored.
+if turn; then
+  core=$tmp/relaid.core
+  "$piac" --verify --no-lint --core-file="$core" "$relaid" >/dev/null ||
+    fail "piac, on relaid"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<1>/#smt.bv<6>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "16 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 18 27 14 67
+fi
+
+# A slice that an `if` chooses is what the arm that was taken cut out: not where the
+# goals, or the facts of what such a slice has, are of slices with other ends.
+if turn; then
+  core=$tmp/either_cut.core
+  "$piac" --verify --no-lint --core-file="$core" "$either_cut" >/dev/null ||
+    fail "piac, on either_cut"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<6>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "7 more ask for something that no rule here says yet"
+  expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 18 32 14 113
+fi
+
+# A `requires` that cuts a slice out of a parameter is what a call is asked for: not
+# where it says so of a slice with other ends.
+if turn; then
+  core=$tmp/asked_of_part.core
+  "$piac" --verify --no-lint --core-file="$core" "$asked_of_part" >/dev/null ||
+    fail "piac, on asked_of_part"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<7>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "3 more may be more than a call is asked for"
+  line=" preconditions that goals may assume are what the code asks of a call"
+  code 4 4 14 73
+fi
+
+# A call is asked for what the callee's `requires` says of a slice that the callee
+# makes: of its elements and its length, and not with another end or index.
+if turn; then
+  core=$tmp/cut_when_called.core
+  "$piac" --verify --no-lint --core-file="$core" "$cut_when_called" >/dev/null ||
+    fail "piac, on cut_when_called"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<3>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "3 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 13 14 7 96
+fi
+
+# What an `if` in an arm of another gives is one of its slices, whichever it is:
+# not where a slice starts elsewhere.
+if turn; then
+  core=$tmp/chained.core
+  "$piac" --verify --no-lint --core-file="$core" "$chained" >/dev/null ||
+    fail "piac, on chained"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<4>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 7 22 11 50
+fi
+
+# A claim about each element may stand beside another, in a `requires` or on a
+# condition of a loop's invariant. Changing what its terms are applied to takes it
+# away, but where that says no more than before.
+if turn; then
+  core=$tmp/joined.core
+  "$piac" --verify --no-lint --core-file="$core" "$joined" >/dev/null ||
+    fail "piac, on joined"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 8 22 3 92
+  line=" more are taken on the compiler's word"
+  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 296
+fi
+
+# What an invariant says of one variable of a loop is not so of the other: not
+# even where all its goals are proved, of the one that it was for.
+if turn; then
+  core=$tmp/turned.core
+  "$piac" --verify --no-lint --core-file="$core" "$turned" >/dev/null ||
+    fail "piac, on turned"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  some=$((args + 77))
+  more=$((args + 88))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" "$some" "$(word "$more")"
+  expect 0 "$tmp/bad.core" "7 goals ask what the rules here say of the code"
+  # The other fact of the two is so, and its own goals still show it.
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# What a function asks of each element of a slice is asked of it in a goal only
+# where the element is in its type's range, which it always is: not where the
+# goal has another number for the least of the type, in either of two calls.
+if turn; then
+  core=$tmp/each_of_slice.core
+  "$piac" --verify --no-lint --core-file="$core" "$each_of_slice" >/dev/null ||
+    fail "piac, on each_of_slice"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for least in 138 321; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + least)) 3
+    expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+  done
+  # Nor where the third has the slices, or how long each is, from its own place.
+  for place in 492 502; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + place)) 41
+    expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
+fi
+
+# A name of a contract that none of its preconditions reads may be for something
+# else in the goals, such as what a slice that is read back holds. One that they do
+# read may not: not a name that is a whole precondition, nor the length in one.
+if turn; then
+  core=$tmp/unread.core
+  "$piac" --verify --no-lint --core-file="$core" "$unread" >/dev/null ||
+    fail "piac, on unread"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  tops=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
+  for name in "152 156 1" "165 170 2" "170 165 2"; do
+    set -- $name
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((tops + $1)) "$(word $((tops + $2)))"
+    expect 0 "$tmp/bad.core" "$3 more may be more than a call is asked for"
+  done
+fi
+
+# Of two invariants of one form, each is for its own variable. What the loop leaves
+# its own variable at is not also what the other invariant was proved of, though no
+# goal reads that for anything in the code: or the one that is at most 1000 would be
+# at most how often the loop ran.
+if turn; then
+  core=$tmp/like_shaped.core
+  "$piac" --verify --no-lint --core-file="$core" "$like_shaped" >/dev/null ||
+    fail "piac, on like_shaped"
+  expect 0 "$core" "10 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 143)) "$(word $((args + 141)))"
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# That a number which is divided is not below 0 follows from the types of what it
+# is worked out from, one of them a loop's variable. Of 3 less a number that may be
+# 100 it does not.
+if turn; then
+  core=$tmp/typed_sums.core
+  "$piac" --verify --no-lint --core-file="$core" "$typed_sums" >/dev/null ||
+    fail "piac, on typed_sums"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 155)) 15
+  expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+fi
+
+# Of any index 100 less it may be below 0, and the product of two may not fit: a
+# loop's variable has the type that its first operation shows that it fits. Of 0 less
+# the variable it may be below 0 all the same, and a fact that this operation may
+# assume does not rest on what it shows.
+if turn; then
+  core=$tmp/by_round.core
+  "$piac" --verify --no-lint --core-file="$core" "$by_round" >/dev/null ||
+    fail "piac, on by_round"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 101)) 2
+  expect 0 "$tmp/bad.core" "4 more are taken on the compiler's word"
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + $(word 5) + 2 * $(word 6) + 15)) 7
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# After a loop that goes in steps its variable is no less than the end and less than
+# a step past it. It is not always less than one past it, and that it is a whole
+# number of other steps from the start is not so either.
+if turn; then
+  core=$tmp/by_steps.core
+  "$piac" --verify --no-lint --core-file="$core" "$by_steps" >/dev/null ||
+    fail "piac, on by_steps"
+  expect 0 "$core" "18 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "97 26" "103 32"; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
+    expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
+fi
+
+# That an index is not below 0 is asked of the number that the code indexes with,
+# and of 0: not of the buffer's length, nor of the least that the type holds. That
+# the index is within bounds has the same term in it.
+if turn; then
+  core=$tmp/signed_index.core
+  "$piac" --verify --no-lint --core-file="$core" "$signed_index" >/dev/null ||
+    fail "piac, on signed_index"
+  expect 0 "$core" "7 goals ask what the rules here say of the code"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "20 1" "21 6"; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
+    expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
+  done
+fi
+
+# A product has room for a loop's variable twice by its type, which the loop's first
+# goal shows, and for a number made narrower. What it is a product of counts.
+if turn; then
+  core=$tmp/squares.core
+  "$piac" --verify --no-lint --core-file="$core" "$squares" >/dev/null ||
+    fail "piac, on squares"
+  expect 0 "$core" "9 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 10)) 1
+  expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
+fi
+
+# A comparison of two floats counts by what it reads of their bits, by which of them
+# it asks for, and a constant by its own.
+if turn; then
+  core=$tmp/floats.core
+  "$piac" --verify --no-lint --core-file="$core" "$floats" >/dev/null ||
+    fail "piac, on floats"
+  expect 0 "$core" "10 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
+  done <<'END'
+bv<2139095040>/bv<2139095039> 5 3
+bv<2147483647>/bv<2147483646> 5 3
+bv<-2147483648>/bv<-2147483647> 5 3
+bv<9218868437227405312>/bv<9218868437227405311> 3 3
+predicate=2/predicate=0 2 0
+predicate=5/predicate=6 2 1
+bits=-1071644672/bits=-1071644673 1 1
+END
+fi
+# The other operations of floats count by which function of them the goal has, for the
+# width that they are of, and a float turned into an integer by the two bounds of its
+# type.
+if turn; then
+  core=$tmp/floated.core
+  "$piac" --verify --no-lint --core-file="$core" "$floated" >/dev/null ||
+    fail "piac, on floated"
+  expect 0 "$core" "17 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    swapped "${to%/*}" "${to#*/}"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
+  done <<'END'
+f32.add/f32.sub 1 1
+f32.div/f32.mul 1 1
+arith.addf/arith.subf 2 2
+f32.trunc/f64.trunc 2 0
+f64.of_int/f32.of_int 2 2
+f64.of_f32/f32.of_f64 2 2
+bv<1132462080>/bv<1132462079> 2 0
+bv<1325400064>/bv<1325400065> 1 0
+bv<4890909195324358656>/bv<4890909195324358657> 2 0
+bv<-1082130432>/bv<-1082130431> 6 0
+bv<-4548635486205247488>/bv<-4548635486205247487> 3 0
+bv<-4476578029604175872>/bv<-4476578029604175871> 2 0
+bv<-822083584>/bv<-822083583> 1 0
+pia.int<-128/pia.int<-127 1 0
+lowBit=0/lowBit=1 1 1
+END
+fi
+# A dividend that is a product has to be no less than 0, by the bits of its factors.
+if turn; then
+  core=$tmp/dividends.core
+  "$piac" --verify --no-lint --core-file="$core" "$dividends" >/dev/null ||
+    fail "piac, on dividends"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more are taken on the compiler's word"
+  done <<'END'
+bv<31>/bv<-5> 4
+END
+fi
+# What a loop keeps about a shift by its count, which a goal says with the question
+# whether the shift is in range and the fact without: the rest of the facts answer it.
+if turn; then
+  core=$tmp/shift_kept.core
+  "$piac" --verify --no-lint --core-file="$core" "$shift_kept" >/dev/null ||
+    fail "piac, on shift_kept"
+  expect 0 "$core" "19 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    swapped "${to%/*}" "${to#*/}"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+bv<1>/bv<2> 10 5
+bv<7>/bv<9> 6 1
+pred=3/pred=2 9 3
+smt.bv.mul/smt.bv.mux 6 1
+END
+fi
+# The count of a `while` in the round of a `for`, which no goal reads after it, is in
+# the range that the inner loop keeps it in.
+if turn; then
+  core=$tmp/inner_while.core
+  "$piac" --verify --no-lint --core-file="$core" "$inner_while" >/dev/null ||
+    fail "piac, on inner_while"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pred=1/pred=4 15 5
+scf.for/scf.fox 15 5
+bv<3>/bv<4> 2 0
+scf.while/scf.whilf 15 9
+END
+fi
+# What a loop stores that no goal reads, as no goal comes after it, and an invariant
+# that joins a bound and a claim of each element.
+if turn; then
+  core=$tmp/sieve.core
+  "$piac" --verify --no-lint --core-file="$core" "$sieve" >/dev/null ||
+    fail "piac, on sieve"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.store/pia.stora 4 3
+scf.while/scf.whilf 6 5
+bv<2>/bv<3> 6 3
+smt.forall/smt.foralm 3 3
+END
+fi
+# What the code writes through a slice that a call lent, which the callee's own slice
+# may view: the proof forgets what that one holds, and not what was written.
+if turn; then
+  core=$tmp/vector_push.core
+  "$piac" --verify --no-lint --core-file="$core" "$vector_push" >/dev/null ||
+    fail "piac, on vector_push"
+  expect 0 "$core" "14 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.lent/pia.lenu 1 1
+pia.store/pia.stora 4 1
+bv<2>/bv<3> 2 0
+bv<1000000>/bv<2000000> 8 0
+END
+fi
+# A slice that a call gives back has no part of a buffer that the call was not lent, and
+# neither has a part of that slice: what is written through it leaves that buffer.
+if turn; then
+  core=$tmp/given_slice.core
+  "$piac" --verify --no-lint --core-file="$core" "$given_slice" >/dev/null ||
+    fail "piac, on given_slice"
+  expect 0 "$core" "26 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    swapped "${to%/*}" "${to#*/}"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.store/pia.stora 10 1
+func.call/func.calm 5 4
+bv<1>/bv<2> 14 0
+pia.lent/pia.lenu 1 1
+END
+fi
+
+# A claim of every element that calls a plain function of it: in an `ensures`, in
+# what a loop keeps, beside what the element was, and in what a call is asked for.
+if turn; then
+  core=$tmp/called_under.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_under" >/dev/null ||
+    fail "piac, on called_under"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  # A name of a variable spelt as another's is there twice, and then nothing is said.
+  for to in "bound 1/bound 0" "value=3 /value=4 " "pia.mul/pia.add"; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 2 "$tmp/bad.core" "the file lists a name twice"
+  done
+  while IFS=/ read -r from to n m; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
+  done <<'END'
+smt.bv.mul/smt.bv.add/3/0
+pia.mul/pia.add/2/0
+pia.load/pia.loae/9/2
+func.call/func.calm/8/2
+pia_contract.old/pia_contract.olx/1/0
+value=3 /value=2 /4/2
+bv<400>/bv<401>/3/0
+bv<65025>/bv<65026>/3/2
+END
+fi
+
+# A loop whose bounds may be less than 0: what piac says of its variable after
+# it can be met where the end is no greater than a number that is not the
+# greatest there is, which the end's type says here, or the end is a number with
+# a minus before it. It is not known with
+# another number there, of a start other than the loop's, or of a loop that is
+# no loop.
+if turn; then
+  core=$tmp/below_zero.core
+  "$piac" --verify --no-lint --core-file="$core" "$below_zero" >/dev/null ||
+    fail "piac, on below_zero"
+  expect 0 "$core" "24 goals ask what the rules here say of the code"
+  expect 0 "$core" "26 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  as_other "smt.bv.constant value=#smt.bv<2147483647> : !smt.bv<68>" \
+    "smt.bv.constant value=#smt.bv<-147573952589676412927> : !smt.bv<68>"
+  expect 0 "$tmp/bad.core" "21 more are a loop's invariant"
+  expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+  while IFS=/ read -r from to n m; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+bv<-20>/bv<-21>/3/1
+bv<-100>/bv<-101>/3/3
+bv<-3>/bv<-z>/2/2
+bv.srem/bv.srex/0/4
+scf.for/scf.fox/19/18
+END
+fi
+
+# An invariant that calls a plain function outside every quantifier: each goal
+# has what the code of that function makes of the values that the loop starts
+# with, or that an iteration leaves, and the fact has a name for what the call
+# gives, which may be passed to another. None of it is known once the callee's
+# code or a number in it is another, or the call or the loop is none.
+if turn; then
+  core=$tmp/called_in_loop.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_in_loop" >/dev/null ||
+    fail "piac, on called_in_loop"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "10 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n m; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+bv<2>/bv<3>/4/1
+value=2 : i128/value=3 : i128/4/1
+bv<9>/bv<8>/2/0
+pia.div/pia.rem/1/0
+pia.cmp/pia.cmq/12/1
+func.call/func.calm/10/18
+scf.while/scf.whilx/4/2
+scf.for/scf.fox/12/11
+END
+fi
+
+# An `ensures` that passes what a plain function gives to a specification
+# function: the goals may have a name for what the function takes.
+if turn; then
+  core=$tmp/called_in_spec.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_in_spec" >/dev/null ||
+    fail "piac, on called_in_spec"
+  expect 0 "$core" "9 promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+fi
+
+# How long a view of lent bytes is: as many elements as were asked for where its
+# address is a multiple of an element's bytes, which the `assert` before it says.
+# Not one goal about the view is known without the `assert`, or once it or the
+# length's term is of another number.
+if turn; then
+  core=$tmp/evened.core
+  "$piac" --verify --no-lint --core-file="$core" "$evened" >/dev/null ||
+    fail "piac, on evened"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "3 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<7>/bv<8>/11
+bv<3>/bv<4>/13
+bv<0>/bv<1>/18
+pia_contract.assert/pia_contract.assirt/6
+smt.bv.and/smt.bv.anx/3
+smt.bv.srem/smt.bv.sdiv/6
+smt.ite/smt.itx/3
+value=8 : i128/value=4 : i128/17
+END
+fi
+
+# A shift by what is left after a division: less than the number divided by, so
+# there is room for it, unless it is another number, or another operation.
+if turn; then
+  core=$tmp/remainders.core
+  "$piac" --verify --no-lint --core-file="$core" "$remainders" >/dev/null ||
+    fail "piac, on remainders"
+  expect 0 "$core" "9 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<8>/bv<9>/7
+bv.srem/bv.smod/6
+bv.srem/bv.sdiv/6
+pia.rem/pia.div/6
+pia.shl/pia.shr/4
+value=8 :/value=0 :/9
+END
+fi
+
+# A slice of a slice of slices passed on, in a module's state too, and a call of
+# more than 40 things: what is asked is what the caller was asked, unless it is
+# of another slice, of another length, or said of another operation.
+if turn; then
+  core=$tmp/passed_rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$passed_rows" >/dev/null ||
+    fail "piac, on passed_rows"
+  expect 0 "$core" "11 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<1>/bv<7>/3
+value=1 :/value=7 :/1
+pia.load/pia.loab/3
+pia.moved/pia.moveb/3
+pia.to_index/pia.to_indeh/7
+END
+fi
+
+# A slice read from a buffer of slices and stored there again, after others: what
+# calls are promised of it is what it had, unless an operation is another.
+if turn; then
+  core=$tmp/kept_rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$kept_rows" >/dev/null ||
+    fail "piac, on kept_rows"
+  expect 0 "$core" "32 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "2 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more are of a function whose goals are not known to claim them"
+  done <<'END'
+pia.moved_out/pia.moved_ouu/2
+pia.fills/pia.filks/2
+pia.store/pia.stora/3
+pia.load/pia.loab/6
+pia.empty/pia.emptz/1
+pia.to_index/pia.to_indeh/3
+END
+fi
+
+# A slice that a function stored last in a buffer, and then promised something of:
+# what calls are promised of it is what it has, unless an operation is another.
+if turn; then
+  core=$tmp/put_last.core
+  "$piac" --verify --no-lint --core-file="$core" "$put_last" >/dev/null ||
+    fail "piac, on put_last"
+  expect 0 "$core" "22 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more are of a function whose goals are not known to claim them"
+  done <<'END'
+pia.store/pia.stora/5
+pia.load/pia.loab/7
+pia.empty/pia.emptz/4
+pia.to_index/pia.to_indeh/5
+scf.if/scf.ig/1
+END
+fi
+
+# A slice that the module holds, after a call that may have changed it, and calls
+# of a function that asks where one of several buffers starts: what the goals
+# assume of a length and an address is what their types say, and no wrong range is.
+if turn; then
+  core=$tmp/held_slices.core
+  "$piac" --verify --no-lint --core-file="$core" "$held_slices" >/dev/null ||
+    fail "piac, on held_slices"
+  expect 0 "$core" "29 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are not known to"
+  expect 0 "$core" "1 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    LC_ALL=C sed "s/$from/$to/g" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more are taken on the compiler's word"
+  done <<'END'
+18446744073709551615/18446744073709551614/8
+!pia.slice/!pia.slicf/10
+pia.load/pia.loab/5
+pia.address/pia.addresz/3
+END
 fi
 echo PASS

@@ -1,0 +1,19 @@
+(* A program that imports Pia.Mem.Alloc for its errors alone, and copies a
+   box over a concept (box_make_import.pia). *)
+import Pia.Mem.Alloc.Allocators
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Sensor (t : type) : concept = sig
+  let level : (s : t) -> u32
+end
+
+let pressure = type { millibar : u8 }
+let level (s : pressure) : u32 = s.millibar * 10
+
+let once (s : box Sensor) : u32 requires full s = level s
+let twice (s : box Sensor) : u64 requires full s =
+  let copy = s in
+  let a = once s in
+  let b = once copy in
+  a + b

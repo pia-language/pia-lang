@@ -1,0 +1,40 @@
+(* A vector that grows: a call lends it a longer buffer, the code writes to that, and
+   only one path of `push` takes it. What a write through a slice that a call lent does
+   to what the callee still holds is not known, and the write itself is. *)
+
+let oom = type | OutOfMemory
+
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u32] }
+
+let alloc (r : region) (m : inout mutable bump r) (n : usize) : result (borrowed(r) out mutable [u32]) oom
+  ensures (match result with | Ok b -> len b = n | Err _ -> true)
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
+  else Err OutOfMemory
+
+let vec = let (r : region) => type { alloc : bump r; buf : borrowed(r) mutable [u32]; len : usize }
+
+let push (r : region) (v : inout mutable vec r) (x : u32) : result unit oom
+  requires v.len <= len v.buf
+  ensures v.len <= len v.buf
+  ensures (match result with
+           | Ok () -> v.len = old v.len + 1 && v.buf.[old v.len] = x
+           | Err _ -> v.len = old v.len)
+= if v.len = len v.buf then
+    (let cap = len v.buf in
+     if cap > 1000000 then Err OutOfMemory
+     else
+       (let nb : mutable = alloc v.alloc (2 * cap + 1)? in
+        let old_buf = v.buf in
+        for i in 0 .. v.len do nb.[i] <- old_buf.[i] done;
+        nb.[v.len] <- x;
+        v.buf <- nb;
+        v.len <- v.len + 1;
+        Ok ()))
+  else
+    (let b : mutable = v.buf in
+     b.[v.len] <- x;
+     v.len <- v.len + 1;
+     Ok ())

@@ -1,0 +1,17 @@
+(* What is left of a number after a division by a literal is less than that, so
+   a shift by it has room. *)
+
+let spec first (d : [u8]) : u32 = if 0 < len d then d.[0] else 0
+
+let kept (d : [u8]) (x : u32) (p : usize) : unit
+  requires first d = (x << (p % 8)) && x < 2
+  ensures first d = (x << (p % 8))
+= ()
+
+let put (d : inout mutable [u8]) (x : int{0..1}) (p : usize) : unit
+  requires len d > 0
+  ensures first d = x << (p % 8)
+= let r : int{0..7} = p % 8 in
+  let y : u32 = x in
+  let z : u32 = y << r in
+  d.[0] <- z

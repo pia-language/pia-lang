@@ -1,0 +1,52 @@
+let one (xs : inout mutable [u8]) (i : usize) : unit
+  requires i < len xs
+  ensures xs.[i] = 1
+= xs.[i] <- 1
+
+let all (xs : inout mutable [u8]) : unit
+  ensures forall (i in 0 .. len xs). xs.[i] = 1
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). xs.[j] = 1
+  do xs.[i] <- 1 done
+
+(* Given a slice, what is read after it is the buffer's own element. *)
+let behind (bs : inout mutable [u8]) : u8
+  requires len bs > 5
+  ensures result = 1
+= one bs.[2 ..] 1;
+  bs.[3]
+
+let through (bs : inout mutable [u8]) : u8
+  requires len bs > 5
+  ensures result = 1
+= let s : mutable = bs.[2 ..] in
+  one s 1;
+  s.[1]
+
+let middle (bs : inout mutable [u8]) : u8
+  requires len bs > 5
+  ensures result = 1
+= all bs.[2 .. 4];
+  bs.[3]
+
+(* What the call was not given stays. *)
+let beside (bs : inout mutable [u8]) : u8
+  requires len bs > 5 && bs.[0] = 7
+  ensures result = 7
+= all bs.[2 .. 4];
+  bs.[0]
+
+let pixel = type { r : u8; a : u8 }
+
+let clear (xs : inout mutable [pixel]) : unit
+  ensures forall (k in 0 .. len xs). xs.[k].a = 255 && xs.[k].r = 0
+= for i in 0 .. len xs
+    invariant forall (k in 0 .. i). xs.[k].a = 255 && xs.[k].r = 0
+  do xs.[i] <- { r = 0; a = 255 } done
+
+(* One slice per field, all with the same ends. *)
+let fields (ps : inout mutable [pixel]) : u8
+  requires len ps > 5
+  ensures result = 255
+= clear ps.[2 .. 4];
+  ps.[3].a

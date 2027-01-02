@@ -20,7 +20,9 @@
    A name that the contract has for nothing that f is given or gives, such as
    which slots are empty or where a buffer starts, is for what the goals of f
    have it for (`loose`), and no name is for one value there and for another in
-   the contract (`tied`).
+   the contract (`tied`). Only a name for which slots are empty may be: a contract
+   counts its names on from its parameters, so the goals can have that one for
+   something else. What the row says is compared with the code, not with a goal.
 
    The same goes for what a function in a specification means, whose row has a name
    for what the function returns, not a constant: `spec.f` of the parameters. That
@@ -45,11 +47,12 @@ module Pia.Check.Restated : Restated
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg, is_takes, put }
 import Pia.Check.Forms.Forms { base, notes, operand, the_operand }
-import Pia.Check.Values.Values { sized, the_size, of_value, the_value, of_length, the_length, counted, is_counted }
-import Pia.Check.Names.Names { take_name }
+import Pia.Check.Values.Values { sized, the_size, of_value, the_value, of_length, the_length, counted, is_counted, made_so, is_made_so, measured, is_measured, cut, is_cut, size_made }
+import Pia.Check.Names.Names { take_name, made_by }
 import Pia.Check.Written.Written { day_of, the_day }
-import Pia.Check.Asked.Asked { at_entry, place, made_of, is_made_of, buffer, is_buffer, says, does_say }
-import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted }
+import Pia.Check.Asked.Asked { at_dawn, place, made_then, is_made_then, buffer, is_buffer, says, does_say }
+import Pia.Check.Alike.Alike { one_name, is_one_name }
+import Pia.Check.Inlined.Inlined { all_either, is_all_either }
 import Pia.Check.Given.Given { wants, the_wants, own_value, own_state, the_own_value, the_own_state, has_what, does_have_what, give_what }
 import Pia.Check.Promises.Promises { same_count, is_same_count }
 import Pia.Check.Returns.Returns { named, is_named }
@@ -80,9 +83,16 @@ interface Restated = sig
   (** How row m has value v of f, its own y, as term t: by a constant for it alone,
       or by the name of a result. *)
   let spec stands : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (m : usize) -> (v : u32) -> (y : u32) -> (t : u32) -> bool
+  (** `whose` is for the length of a parameter of f before v, which every call
+      gives a slice as long as it gives v: they are fields of one slice of records. *)
+  let spec paired : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (m : usize) -> (v : u32) -> (whose : u64) -> bool
   (** Value v of f, whose last operation is o, has the terms that value y of
       contract m has, if it has any. *)
   let spec fills : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> (y : u32) -> bool
+  (** Or it has what the operation that makes it gives of values that have the
+      terms of contract m, so it is made of parameters and literals alone, and is
+      the same each time, also in a quantifier or a loop. *)
+  let spec worked_out : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (size : [u8]) -> (long : [u8]) -> (said : [u32]) -> (far : [u32]) -> (f : usize) -> (b : base) -> (m : usize) -> (v : u32) -> bool
   let spec filled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
   (** `whose`, which the notes have for the name of term t of contract m, is for
       what value y of the contract has. *)
@@ -94,7 +104,10 @@ interface Restated = sig
   let spec rests : (c : core) -> (k : code) -> (l : logic) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> bool
   (** The goals of f have the name that term t of contract m is for the same
       value as the contract, or for none (`mine`, `theirs`: their notes). *)
-  let spec tied : (c : core) -> (l : logic) -> (n : notes) -> (w : words) -> (b : base) -> (m : usize) -> (t : u32) -> bool
+  let spec tied : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (b : base) -> (m : usize) -> (t : u32) -> bool
+  (** No precondition that contract m states reads term t, or with no `mine` no
+      postcondition: each is a term before it, and a term reads only those before it. *)
+  let spec unsaid : (c : core) -> (l : logic) -> (w : words) -> (m : usize) -> (t : u32) -> bool
   (** Term t of contract m is for nothing that f is given or gives, such as
       which slots are empty or where a buffer starts, so a name of it is for
       what the goals of f have it for. *)
@@ -198,6 +211,26 @@ let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
 with stands
 = if row c.how m = 8 && y >= row k.takes f then is_by_name c k l f m y t else is_only c l n m t (the_value b v)
 
+(* `whose` is for the length of a parameter of f before v, which every call gives
+   a slice as long as it gives v: the two are fields of one slice of records. The
+   goals of f or its contract m name them so, and Pia.Check.Raised counts the calls
+   that do not bear out either. *)
+let spec paired (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (v : u32) (whose : u64) : bool @opaque
+= let far = (whose -| of_length b 0) / 2 in
+  let u : u32 = if far < v then far else 0 in
+  far < v && v < get k.takes f && whose = of_length b u &&
+  (one_name c k l { op = b.op; term = start l.tend f; value = b.value } u v ||
+   v < get k.takes m && one_name c k l { op = b.op; term = start l.tend m; value = start k.vend m } u v)
+
+let is_paired (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (v : u32) (whose : u64) : bool
+  ensures result = paired c k l f b m v whose
+with paired
+= let far = (whose -| the_length b 0) / 2 in
+  let u : u32 = if far < v then far else 0 in
+  far < v && v < row k.takes f && whose = the_length b u &&
+  (is_one_name c k l { op = b.op; term = from_row l.tend f; value = b.value } u v ||
+   v < row k.takes m && is_one_name c k l { op = b.op; term = from_row l.tend m; value = from_row k.vend m } u v)
+
 let spec fills (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) (y : u32) : bool @opaque
 = let to : usize = b.value + v in
   let from : usize = start k.vend m + y in
@@ -207,10 +240,26 @@ let spec fills (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : us
   (flag w.size to = 0 ||
    said <> 0 && buffer c k from = false && stands c k l n f b m v y (if said = 0 then 0 else said - 1) && flag w.size to = sized c l (get k.types from)) &&
   (flag w.long to = 0 ||
-   long <> 0 && (only c l n m (if long = 0 then 0 else long - 1) (of_length b v) || counted c k l n { op = 0; term = start l.tend m; value = start k.vend m } y))
+   long <> 0 && (only c l n m (if long = 0 then 0 else long - 1) (of_length b v) ||
+    bare c l m (if long = 0 then 0 else long - 1) && paired c k l f b m v (get n.own (get l.top (start l.tend m + (if long = 0 then 0 else long - 1)))) || counted c k l n { op = 0; term = start l.tend m; value = start k.vend m } y))
+
+let spec worked_out (c : core) (k : code) (l : logic) (n : notes) (size : [u8]) (long : [u8]) (said : [u32]) (far : [u32]) (f : usize) (b : base) (m : usize) (v : u32) : bool @opaque
+= let k' : code = { takes = k.takes; vend = k.vend; speaks = k.speaks; detail = k.detail; region = k.region; gives = k.gives; made = k.made; uend = k.uend;
+                    writes = k.writes; keeps = k.keeps; lends = k.lends; uses = k.uses; types = k.types; said = said; long = far; inner = k.inner } in
+  let n' : notes = { size = size; long = long; by = n.by; own = n.own; one = n.one; two = n.two; since = n.since; held = n.held; still = n.still; fine = n.fine; inner = n.inner } in
+  let b' : base = { op = b.op; term = start l.tend m; value = b.value } in
+  let kb : usize = start l.tend m in
+  let at : usize = b.value + v in
+  let i = get n.by at in
+  let ob : usize = b.op in
+  let p : usize = ob + (i -| 1) in
+  f < len c.fname && i <> 0 && v >= get k.takes f && p < get c.fend f && get k.gives p = 1 && v = made_by k f b (i - 1) &&
+  (flag size at = 0 || get said at <> 0 && kb + (get said at - 1) < get l.tend m && (made_so c k' l n' b' p v || means c.class c.oname p = 83 && measured c k' l n' b' p v)) &&
+  (flag long at = 0 || get far at <> 0 && kb + (get far at - 1) < get l.tend m && cut c k' l n' f b' (i - 1) v)
 
 let spec filled (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool @opaque
-= flag w.size (b.value + v) = 0 && flag w.long (b.value + v) = 0 || (exists (y in 0u32 .. 0xffff_ffffu32). fills c k l n w f b o m v y)
+= flag w.size (b.value + v) = 0 && flag w.long (b.value + v) = 0 || worked_out c k l n w.size w.long w.said w.far f b m v ||
+  (exists (y in 0u32 .. 0xffff_ffffu32). fills c k l n w f b o m v y)
 
 let spec lies (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (y : u32) (whose : u64) : bool @opaque
 = let from : usize = start k.vend m + y in
@@ -225,25 +274,47 @@ let spec placed (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : u
   bare c l m t = false || whose < of_value b 0 || y <> 0 && lies c k l n w f b o m t (if y = 0 then 0 else y - 1) whose
 
 \ The goals of f have the name for that value too, or for none, and where the
-\ contract has a name for no parameter or result, it is for what the goals say.
-let spec tied (c : core) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool @opaque
+\ contract has a name for no parameter or result, it is for what the goals say,
+\ or it is for which slots of a buffer are empty, whatever the goals have it for.
+let spec tied (c : core) (k : code) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool @opaque
 = let name : usize = get l.top (start l.tend m + t) in
   let z = get w.mine name in
-  bare c l m t = false || z < of_value b 0 || z = get n.own name && (get w.slot (start l.tend m + t) <> 0 || get w.theirs name = get n.held name)
+  bare c l m t = false || z < of_value b 0 || z = get n.own name && (get w.slot (start l.tend m + t) <> 0 || get w.theirs name = get n.held name) ||
+  get w.slot (start l.tend m + t) = 0 && get n.held name > len k.types
 
-let is_tied (c : core) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool
-  ensures result = tied c l n w b m t
+let is_tied (c : core) (k : code) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool
+  ensures result = tied c k l n w b m t
 with tied
 = let at : usize = from_row l.tend m in
   let name : usize = row l.top (at + t) in
   let z = row w.mine name in
   if is_bare c l m t = false || z < the_value b 0 then true
-  else z = row n.own name && (row w.slot (at + t) <> 0 || row w.theirs name = row n.held name)
+  else z = row n.own name && (row w.slot (at + t) <> 0 || row w.theirs name = row n.held name) ||
+    row w.slot (at + t) = 0 && row n.held name > len k.types
 
 (* A name that the contract has for no parameter or result, where that is what
    the goals of f have it for (`mine`). *)
 let spec loose (l : logic) (w : words) (m : usize) (t : u32) : bool @opaque
 = len w.mine <> 0 && get w.slot (start l.tend m + t) = 0
+
+\ The goals of f take from a contract its preconditions alone (`mine`), and a
+\ call its postconditions, so a name that none of those reads may be for something
+\ else in the goals: for what a slice that was stored and read back holds, say,
+\ which the contract has as a parameter's.
+let spec unsaid (c : core) (l : logic) (w : words) (m : usize) (t : u32) : bool @opaque
+= forall (e in 0 .. len l.term). start l.xend m <= e && e < get l.xend m && means c.class l.axiom e = (if len w.mine = 0 then 16 else 15) ==> get l.term e < t
+
+let last_said (c : core) (l : logic) (w : words) (m : usize) : u32
+  ensures forall (t in 0u32 .. 0xffff_ffffu32). result <= t ==> unsaid c l w m t
+with unsaid
+= let kind : u8 = if len w.mine = 0 then 16 else 15 in
+  let most : mutable u32 = 0 in
+  for e in from_row l.xend m .. row l.xend m
+    invariant forall (i in 0 .. len l.term). i < e && start l.xend m <= i && i < get l.xend m && means c.class l.axiom i = (if len w.mine = 0 then 16 else 15) ==> get l.term i < most || most = 0xffff_ffff
+  do
+    if meaning c.class l.axiom e = kind && most <= row l.term e then most <- row l.term e +| 1 else ()
+  done;
+  most
 
 let spec rests (c : core) (k : code) (l : logic) (w : words) (f : usize) (b : base) (m : usize) : bool @opaque
 = len w.said_so.fine = 0 || sound c k l w.said_so w.high f { op = b.op; term = start l.tend m; value = start k.vend m } m
@@ -257,7 +328,7 @@ let spec ready (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : us
 = rests c k l w f b m && len w.no = 0 && m < len c.fname && get c.why m = get c.fname f && get c.fend f <> 0 && (get c.how m = 7 && same_count k f (get c.fend f - 1) m || meant c k f (get c.fend f - 1) m) &&
   b.value = start k.vend f && b.op = start c.fend f &&
   (forall (v in 0 .. 0xffff_ffff). b.value + v < get k.vend f ==> filled c k l n w f b (get c.fend f - 1) m v) &&
-  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> tied c l n w b m t && (loose l w m t || placed c k l n w f b (get c.fend f - 1) m t))
+  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> (unsaid c l w m t || tied c k l n w b m t && (loose l w m t || placed c k l n w f b (get c.fend f - 1) m t)))
 
 let spec restated (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : usize) (p : usize) : bool @opaque
 = ready c k l n w f b m && len w.mine = 0 && start l.xend m <= x && x < get l.xend m && means c.class l.axiom x = 16 &&
@@ -279,15 +350,35 @@ with fills
       said <> 0 && is_buffer c k from = false && does_stand c k l n f b m v y (if said = 0 then 0 else said - 1) && mark w.size to = the_size c l (row k.types from) in
     one &&
     (mark w.long to = 0 ||
-     long <> 0 && (is_only c l n m (if long = 0 then 0 else long - 1) (the_length b v) || is_counted c k l n { op = 0; term = from_row l.tend m; value = from_row k.vend m } y)))
+     long <> 0 && (is_only c l n m (if long = 0 then 0 else long - 1) (the_length b v) ||
+      is_bare c l m (if long = 0 then 0 else long - 1) && is_paired c k l f b m v (row n.own (row l.top (from_row l.tend m + (if long = 0 then 0 else long - 1)))) || is_counted c k l n { op = 0; term = from_row l.tend m; value = from_row k.vend m } y)))
 
 (* Which value of the contract that is: a parameter, or a result. *)
+
+let is_worked_out (c : core) (k : code) (l : logic) (n : notes) (size : [u8]) (long : [u8]) (said : [u32]) (far : [u32]) (f : usize) (b : base) (m : usize) (v : u32) : bool
+  ensures result ==> worked_out c k l n size long said far f b m v
+with worked_out
+= let k' : mutable code = k in k'.said <- said; k'.long <- far;
+  let n' : mutable notes = n in n'.size <- size; n'.long <- long;
+  let kb : usize = from_row l.tend m in
+  let ke = row l.tend m in
+  let b' : base = { op = b.op; term = from_row l.tend m; value = b.value } in
+  let at : usize = b.value + v in
+  let i = row n.by at in
+  let ob : usize = b.op in
+  let p : usize = ob + (i -| 1) in
+  let s = row said at in
+  let z = row far at in
+  if f >= len c.fname || i = 0 || v < row k.takes f || p >= row c.fend f || row k.gives p <> 1 || v <> (if i = 1 then row k.takes f else row k.made (p - 1)) then false
+  else
+    (mark size at = 0 || s <> 0 && kb + (s - 1) < ke && (is_made_so c k' l n' b' p v || meaning c.class c.oname p = 83 && is_measured c k' l n' b' p v)) &&
+    (mark long at = 0 || z <> 0 && kb + (z - 1) < ke && is_cut c k' l n' f b' (i - 1) v)
 
 let is_filled (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
   ensures result ==> filled c k l n w f b o m v
 with filled
 = let vb : usize = b.value in
-  if mark w.size (vb + v) = 0 && mark w.long (vb + v) = 0 then true
+  if mark w.size (vb + v) = 0 && mark w.long (vb + v) = 0 || is_worked_out c k l n w.size w.long w.said w.far f b m v then true
   else (
     let ok : mutable bool = v < 0xffff_ffff && does_fill c k l n w f b o m v v in
     let p = row k.takes f in
@@ -357,14 +448,15 @@ with ready
     let o : usize = hi - 1 in
     if (row c.how m = 7 && is_same_count k f o m || is_so_meant c k f o m) = false then false
     else (
+      let most = last_said c l w m in
       let ok : mutable bool = true in
       for v in 0 .. ve -| vb
         invariant ok ==> (forall (u in 0 .. v). filled c k l n w f b o m u)
       do ok <- ok && is_filled c k l n w f b o m v done;
       for t in 0 .. ke -| kb
-        invariant ok ==> (forall (u in 0 .. t). tied c l n w b m u && (loose l w m u || placed c k l n w f b o m u))
+        invariant ok ==> (forall (u in 0 .. t). (unsaid c l w m u || tied c k l n w b m u && (loose l w m u || placed c k l n w f b o m u)))
         invariant ok ==> (forall (v in 0 .. 0xffff_ffff). vb + v < get k.vend f ==> filled c k l n w f b o m v)
-      do ok <- ok && is_tied c l n w b m t && (is_loose l w m t || is_placed c k l n w f b o m t) done;
+      do ok <- ok && (t >= most || is_tied c k l n w b m t && (is_loose l w m t || is_placed c k l n w f b o m t)) done;
       ok))
 
 let is_restated (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : usize) (p : usize) : bool
@@ -374,13 +466,13 @@ with restated
   says_it c k l n w f b m p (row l.term x)
 
 let spec sworn (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (e : usize) (p : usize) : bool @opaque
-= ready c k l n w f b m && start l.xend m <= e && e < get l.xend m && means c.class l.axiom e = 15 &&
+= ready c k l n w f b m && len w.mine <> 0 && start l.xend m <= e && e < get l.xend m && means c.class l.axiom e = 15 &&
   start c.fend f <= p && p < get c.fend f && means c.class c.oname p = 1 && get c.parent p = 0 &&
   says_as c k l n w f b m p (get l.term e)
 
 let is_sworn (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (e : usize) (p : usize) : bool
 with sworn
-= from_row l.xend m <= e && e < row l.xend m && meaning c.class l.axiom e = 15 &&
+= len w.mine <> 0 && from_row l.xend m <= e && e < row l.xend m && meaning c.class l.axiom e = 15 &&
   from_row c.fend f <= p && p < row c.fend f && meaning c.class c.oname p = 1 && row c.parent p = 0 &&
   says_it c k l n w f b m p (row l.term e)
 
@@ -388,31 +480,31 @@ let spec inlined (c : core) (k : code) (l : logic) (n : notes) (w : words) (inne
 = let k' : code = { takes = k.takes; vend = k.vend; speaks = k.speaks; detail = k.detail; region = k.region; gives = k.gives; made = k.made; uend = k.uend;
                     writes = k.writes; keeps = k.keeps; lends = k.lends; uses = k.uses; types = k.types; said = w.said; long = w.far; inner = k.inner } in
   let n' : notes = { size = w.size; long = w.long; by = n.by; own = n.own; one = n.one; two = n.two; since = n.since; held = n.held; still = n.still; fine = w.said_so.fine; inner = inner } in
-  all_fitted c k' l n' f { op = b.op; term = start l.tend m; value = b.value } (at_entry (get k.takes f)) from whose
+  all_either c k' l n' f { op = b.op; term = start l.tend m; value = b.value } (at_dawn k' f { op = b.op; term = start l.tend m; value = b.value }) from whose
 
 let is_inlined (c : core) (k : code) (l : logic) (n : notes) (w : words) (inner : [u32]) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (m : usize) : bool
 with inlined
 = let k' : mutable code = k in k'.said <- w.said; k'.long <- w.far;
   let n' : mutable notes = n in n'.size <- w.size; n'.long <- w.long; n'.fine <- w.said_so.fine; n'.inner <- inner;
   let q = row k.takes f in
-  let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-  is_all_fitted c k' l n' f { op = b.op; term = from_row l.tend m; value = b.value } s from whose
+  let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = the_day k' f { op = b.op; term = from_row l.tend m; value = b.value }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+  is_all_either c k' l n' f { op = b.op; term = from_row l.tend m; value = b.value } s from whose
 
 let spec sworn_with (c : core) (k : code) (l : logic) (n : notes) (w : words) (inner : [u32]) (f : usize) (b : base) (m : usize) (e : usize) (p : usize) : bool @opaque
 = let k' : code = { takes = k.takes; vend = k.vend; speaks = k.speaks; detail = k.detail; region = k.region; gives = k.gives; made = k.made; uend = k.uend;
                     writes = k.writes; keeps = k.keeps; lends = k.lends; uses = k.uses; types = k.types; said = w.said; long = w.far; inner = k.inner } in
   let n' : notes = { size = w.size; long = w.long; by = n.by; own = n.own; one = n.one; two = n.two; since = n.since; held = n.held; still = n.still; fine = w.said_so.fine; inner = inner } in
-  start l.xend m <= e && e < get l.xend m && means c.class l.axiom e = 15 &&
+  len w.mine <> 0 && start l.xend m <= e && e < get l.xend m && means c.class l.axiom e = 15 &&
   start c.fend f <= p && p < get c.fend f && means c.class c.oname p = 1 && get c.parent p = 0 && get k.uend p > start k.uend p &&
-  made_of c k' l n' f { op = b.op; term = start l.tend m; value = b.value } (operand k p 0) (get l.term e)
+  made_then c k' l n' f { op = b.op; term = start l.tend m; value = b.value } (operand k p 0) (get l.term e)
 
 let is_sworn_with (c : core) (k : code) (l : logic) (n : notes) (w : words) (inner : [u32]) (f : usize) (b : base) (m : usize) (e : usize) (p : usize) : bool
 with sworn_with
 = let k' : mutable code = k in k'.said <- w.said; k'.long <- w.far;
   let n' : mutable notes = n in n'.size <- w.size; n'.long <- w.long; n'.fine <- w.said_so.fine; n'.inner <- inner;
-  from_row l.xend m <= e && e < row l.xend m && meaning c.class l.axiom e = 15 &&
+  len w.mine <> 0 && from_row l.xend m <= e && e < row l.xend m && meaning c.class l.axiom e = 15 &&
   from_row c.fend f <= p && p < row c.fend f && meaning c.class c.oname p = 1 && row c.parent p = 0 && row k.uend p > from_row k.uend p &&
-  is_made_of c k' l n' f { op = b.op; term = from_row l.tend m; value = b.value } (the_operand k p 0) (row l.term e)
+  is_made_then c k' l n' f { op = b.op; term = from_row l.tend m; value = b.value } (the_operand k p 0) (row l.term e)
 
 let spec one_says (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (proved : [u8]) (t : u32) (p : usize) : bool @opaque
 = flag proved p <> 0 && means c.class c.oname p = 2 && get c.parent p = 0 && says_as c k l n w f b m p t
@@ -444,6 +536,62 @@ with upheld
     else if d = 0 || q <> 18 || is_takes l (kb + t) 2 = false then false
     else is_upheld c k l n w f b m proved (nth_arg l (kb + t) 0) (d - 1) && is_upheld c k l n w f b m proved (nth_arg l (kb + t) 1) (d - 1))
 
+(* Whether value v has term t, of size s, by the operation that makes it, or is as
+   long as t says (`far'`), and if so has it so. *)
+let try_word (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (by : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (v : u32) (t : u32) (s : u8) (far' : bool) : bool
+= let at : usize = b.value + v in
+  let n : notes = { size = []; long = []; by = by; own = []; one = []; two = []; since = []; held = []; still = []; fine = []; inner = [] } in
+  (if far' then (put far at (t +| 1); put long at 1) else (put said at (t +| 1); put size at s));
+  let ok = is_worked_out c k l n size long said far f b m v in
+  (if ok then () else if far' then (put far at 0; put long at 0) else (put said at 0; put size at 0));
+  ok
+
+(* Looks for the terms of value v in contract m, and first for those of what it is
+   made of, up to d operations back. *)
+let rec give_word (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (by : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (v : u32) (d : u8) : unit
+  decreases d
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let at = vb + v in
+  let i = row by at in
+  let p = ob + (i -| 1) in
+  let q = meaning c.class c.oname p in
+  if d = 0 || i = 0 || v < row k.takes f || at >= row k.vend f || p >= row c.fend f || row said at <> 0 || row far at <> 0 then ()
+  else if q = 79 || q = 80 then (
+    let x = the_operand k p 0 in
+    give_word c k l f b m by size long said far x (d - 1);
+    if row said (vb + x) = 0 then () else (let _ = try_word c k l f b m by size long said far v (row said (vb + x) -| 1) (mark size (vb + x)) false in ()))
+  else if q = 83 then (
+    let x = the_operand k p 0 in
+    give_word c k l f b m by size long said far x (d - 1);
+    if row far (vb + x) = 0 then () else (let _ = try_word c k l f b m by size long said far v (row far (vb + x) -| 1) 65 false in ()))
+  else if q = 67 || q = 68 || q >= 74 && q <= 76 || q = 106 then (
+    let kb = from_row l.tend m in
+    (if q < 70 then ()
+     else (
+       (if q = 106 then give_word c k l f b m by size long said far (the_operand k p 2) (d - 1) else give_word c k l f b m by size long said far (the_operand k p 0) (d - 1));
+       give_word c k l f b m by size long said far (the_operand k p 1) (d - 1)));
+    \ A slice from 0 on is as long as its end says, but the contract may write that
+    \ as a difference: then that is the term to have.
+    let end' : usize = if q = 106 then row said (vb + the_operand k p 2) else 0 in
+    let found : mutable bool = false in
+    for t in kb .. row l.tend m do
+      let t' : usize = t - kb in
+      if found || t' >= 0xffff_ffff || t' + 1 = end' then ()
+      else if q = 106 then found <- try_word c k l f b m by size long said far v t' 0 true
+      else (
+        put said at (t' + 1);
+        let n : notes = { size = size; long = long; by = by; own = []; one = []; two = []; since = []; held = []; still = []; fine = []; inner = [] } in
+        let k' : mutable code = k in
+        k'.said <- said;
+        k'.long <- far;
+        let s = size_made c k' l n { op = b.op; term = kb; value = b.value } p v in
+        put said at 0;
+        if s = 0 then () else found <- try_word c k l f b m by size long said far v t' s false)
+    done;
+    if found || end' = 0 then () else (let _ = try_word c k l f b m by size long said far v (if end' > 0xffff_ffff then 0 else end' - 1) 0 true in ()))
+  else ()
+
 let note (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (slot : inout mutable [u32]) : unit
 = let hi = row c.fend f in
   let o : usize = if hi = 0 then 0 else hi - 1 in
@@ -474,7 +622,8 @@ let note (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (b
          put size to (the_size c l (row k.types from));
          let _ = take_name c l own (kb + (u - 1)) (the_value b x) least in ())
        else ());
-      if z <> 0 && y < 0xffff_ffff && (row slot (kb + (z - 1)) = y + 1 || is_bare c l m (z - 1) = false) then (put long to 1; let _ = take_name c l own (kb + (z - 1)) (the_length b x) least in ()) else ())
+      if z <> 0 && y < 0xffff_ffff && (row slot (kb + (z - 1)) = y + 1 || is_bare c l m (z - 1) = false) then (put long to 1; let _ = take_name c l own (kb + (z - 1)) (the_length b x) least in ())
+      else if z <> 0 && is_bare c l m (z - 1) && is_paired c k l f b m x (row own (row l.top (kb + (z - 1)))) then put long to 1 else ())
   done;
   let day = the_day k f b in
   let b' : base = { op = b.op; term = from_row l.tend m; value = b.value } in
@@ -484,6 +633,11 @@ let note (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (b
     else (
       let n : notes = { size = size; long = long; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
       give_what c k l n b' day own held (the_own_value k f o y) (the_own_state k n f o y) (u - 1) least 8)
+  done;
+  \ What a slice that the contract takes itself is cut by, and how long it is.
+  for p in from_row c.fend f .. row c.fend f do
+    if meaning c.class c.oname p <> 106 then ()
+    else give_word c k l f b m by size long said far (if p = from_row c.fend f then row k.takes f else row k.made (p - 1)) 8
   done;
   \ A constant that stands for none of those is any value to who reads the row,
   \ also where the function's own goals use its name for one of theirs.

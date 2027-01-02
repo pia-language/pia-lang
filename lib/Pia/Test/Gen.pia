@@ -145,6 +145,7 @@ interface Gen = sig
   let meta eval : list
   let meta decide : list
   let meta compared : list
+  let meta is_bool : bool
   let meta edges_of : list
   let meta key : string
   let meta triples : list
@@ -293,8 +294,17 @@ let meta compared (p : string) (e : syntax) : list =
                 else [] in
      concat here (concat (compared p x) (compared p y)))
   else []
+(* Whether the type t is bool, or a name for it, `let flag = bool`. *)
+let meta is_bool (t : syntax) : bool =
+  kind t = "TypeName" &&
+  (name t = "bool" ||
+   (let named = filter (let (i) => kind i = "LetItem" && name i = name t) (listing ()) in
+    let value_ = if length named = 0 then () else nth (children (nth named 0)) 3 in
+    if kind value_ <> "TypeValue" then false
+    else (let meant = nth (children value_) 0 in
+          kind meant = "TypeName" && name meant <> name t && is_bool meant)))
 let meta edges_of (t : syntax) (p : string) (hyps : list) : list =
-  if kind t = "TypeName" && name t = "bool" then [false; true]
+  if is_bool t then [false; true]
   else
     (let b = range_of t in
      let lo = nth b 0 in
@@ -446,7 +456,7 @@ let meta cases (f : syntax) : list = cases_with f []
    runs. Its inputs must meet f's requires, decided by their constants. *)
 (* Whether the type t holds the value v. *)
 let meta holds (t : syntax) (v : syntax) : bool =
-  if kind t = "TypeName" && name t = "bool" then true
+  if is_bool t then true
   else (let r = range_of t in nth r 0 <= v && v <= nth r 1)
 let meta one_example (f : syntax) (k : int) (row : list) : list =
   let fname = name f in

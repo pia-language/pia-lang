@@ -183,24 +183,55 @@ let lemma enough (t : type where Message.Message t) (x : t) (n : usize) : unit
     kept<t> x k 256
   done
 
+(* What `uniform` has after k tries, as a name for its loop: the first m it
+   kept, and no more than 256. *)
+let spec filled (s : [u8]) (k : usize) (m : usize) (a : [zq; 256]) : bool @opaque
+  requires k <= 336
+= m <= 256 && m <= count (Message.whole s) k
+  && (m < 256 ==> m = count (Message.whole s) k)
+  && (forall (e in 0 .. m). a.[e] = pick (Message.whole s) e k)
+
+let lemma filled_none (s : [u8]) (a : [zq; 256]) : unit
+  ensures filled s 0 0 a
+  with filled
+= count_none (Message.whole s)
+
+let one_try (s : [u8]) (k : usize) (m : usize) (a : inout mutable [zq; 256]) : usize
+  requires k < 336 && 3 * k + 3 <= len s && filled s k m a
+  ensures filled s (k + 1) result a
+  with filled
+= let v = gather s.[3 * k] s.[3 * k + 1] s.[3 * k + 2] in
+  triple_is s k;
+  count_next (Message.whole s) k;
+  kept (Message.whole s) k m;
+  if v <= 8380416 && m < 256 then (
+    pick_next (Message.whole s) m k;
+    a.[m] <- v;
+    m + 1)
+  else m
+
+let lemma filled_is (s : [u8]) (k : usize) (m : usize) (a : [zq; 256]) : unit
+  requires k <= 336 && filled s k m a
+  ensures m <= 256 && (m = 256) = (count (Message.whole s) k >= 256)
+  ensures forall (e in 0 .. m). a.[e] = pick (Message.whole s) e k
+  with filled
+= ()
+
 let uniform (s : [u8]) (n : usize) (a : out mutable [zq; 256]) : bool
 = let m : mutable usize = 0 in
-  count_none (Message.whole s);
-  for k in 0 .. n
-    invariant m <= 256 && m <= count (Message.whole s) k
-    invariant m < 256 ==> m = count (Message.whole s) k
-    invariant forall (e in 0 .. m). a.[e] = pick (Message.whole s) e k
+  filled_none s a;
+  (* `while` and not `for`: that k is n after it is then a fact and nothing to
+     work out (#2505). *)
+  let k : mutable usize = 0 in
+  while k <> n
+    invariant k <= n
+    invariant filled s k m a
+    decreases n - k
   do
-    let v = gather s.[3 * k] s.[3 * k + 1] s.[3 * k + 2] in
-    triple_is s k;
-    count_next (Message.whole s) k;
-    kept (Message.whole s) k m;
-    if v <= 8380416 && m < 256 then (
-      pick_next (Message.whole s) m k;
-      a.[m] <- v;
-      m <- m + 1)
-    else ()
+    m <- one_try s k m a;
+    k <- k + 1
   done;
+  filled_is s n m a;
   m = 256
 
 let lemma triple_same (t : type where Message.Message t) (x : t) (s : [u8]) (k : usize) : unit

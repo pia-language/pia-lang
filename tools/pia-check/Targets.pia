@@ -17,7 +17,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, row, meaning, from_row, nth_arg, is_takes }
 import Pia.Check.Forms.Forms { base, top, the_top, of_two, is_of_two }
 import Pia.Check.Values.Values { base_of }
-import Pia.Check.Asked.Asked { names_it, does_name }
+import Pia.Check.Recalled.Recalled { names_it, does_name }
 
 interface Targets = sig
   (** Term w is a constant with the name that string s has. *)

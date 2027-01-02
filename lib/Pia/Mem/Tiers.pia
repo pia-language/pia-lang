@@ -676,7 +676,7 @@ let give (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) (b : mov
   in_house t k i;
   Pia.Mem.Slab.within t.p i;
   let s : usize = i >> 9 in
-  let g : usize = if k = 0 then s >> 5 else s in
+  let g : int{0..8388607} = if k = 0 then s >> 5 else s in
   Pia.Mem.Slab.give_masked t.p b 4294967295;
   shaped_kept t (old t) k;
   housed_kept t (old t) k;
@@ -717,7 +717,7 @@ let give_word (r : region) (@keeps t : inout mutable tier r) (s : u64) (c : u64)
   Pia.Mem.Slab.within t.p i;
   Pia.Mem.Slab.word_live t.p s c w;
   let s9 : usize = s in
-  let g : usize = s9 >> 5 in
+  let g : int{0..262143} = s9 >> 5 in
   Pia.Mem.Slab.give_word t.p s9 w;
   Pia.Mem.Slab.bits_dead (old t.p.heap) s c w;
   shaped_kept t (old t) 0;

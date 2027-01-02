@@ -1,0 +1,11 @@
+(* Products of machine numbers read as whole ones, which a goal takes apart where
+   both factors are so near 0 that the product cannot wrap: of three numbers, where
+   one factor is a product itself, and a bound on one. *)
+let volume (a : i16) (b : u16) (c : i8) : i64
+  ensures int result = int a * int b * int c
+= let base : i64 = a * b in
+  base * c
+
+let area (a : i32) (b : i32) : i64
+  ensures int result <= int a * int b
+= a * b

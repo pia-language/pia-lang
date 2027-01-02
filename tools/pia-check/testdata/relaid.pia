@@ -1,0 +1,32 @@
+(* An element of a buffer of slices that is replaced by another slice, and then
+   read, for raised_test.sh: it is the slice that was stored last. *)
+module Relaid
+
+let cell = let (r : region) => type { at : borrowed(r) [u8] }
+
+let replaced (r : region) (xs : inout mutable [cell r]) (v : cell r) : u8
+  requires len xs > 2 && len v.at = 3 && v.at.[1] = 7
+  ensures result = 7
+= xs.[1] <- v;
+  xs.[1].at.[1]
+
+let twice (r : region) (xs : inout mutable [cell r]) (v : cell r) (u : cell r) : u8
+  requires len xs > 2 && len v.at = 3 && len u.at = 4 && u.at.[1] = 9
+  ensures result = 9
+= xs.[1] <- v;
+  xs.[1] <- u;
+  xs.[1].at.[1]
+
+(* A store beside it leaves it. *)
+let beside (r : region) (xs : inout mutable [cell r]) (v : cell r) (u : cell r) : u8
+  requires len xs > 2 && len v.at = 3 && v.at.[1] = 7 && len u.at = 5 && u.at.[1] = 9
+  ensures result = 7
+= xs.[1] <- v;
+  xs.[2] <- u;
+  xs.[1].at.[1]
+
+let was_there (r : region) (xs : inout mutable [cell r]) (v : cell r) (i : usize) : u8
+  requires i < len xs && len xs > 2 && len v.at = 3 && v.at.[0] = 4 && len xs.[1].at = 3 && xs.[1].at.[0] = 4
+  ensures result = 4
+= xs.[i] <- v;
+  xs.[1].at.[0]

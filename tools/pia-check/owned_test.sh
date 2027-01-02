@@ -94,11 +94,12 @@ each "$detail" "$ops" "$(string 'value=1 : index')" "$detail" "$(string 'value=0
 [ "$seen" = " - - - - - - - - lent -" ] || fail "with 0 for 1:$seen"
 # Before an iteration uses its cells, what others did to them is forgotten, and
 # the operation that does so names the same cells: not other values for them.
-for change in "0, 0, 0, 0/1, 1, 0, 0, 0, 1:own lent" "0, 0, 0, 1/1, 1, 0, 0, 0, 0:after" \
-  "0, 0, 1, 0/1, 1, 0, 1, 0, 0:several within" "0, 1, 0, 0/1, 1, 0, 0, 1, 0:further" \
-  "1, 0, 0, 0/1, 1, 0, 1, 0, 0:labelled"; do
-  LC_ALL=C sed "s/1, 1, ${change%:*}/g" "$core" >"$tmp/other.core"
-  out=$("$check" --require-kept "$tmp/other.core") && fail "--require-kept takes ${change%:*}"
+for change in "0, 0, 0, 0/1, 1, 0, 0, 0, 1:own after lent" \
+  "0, 0, 1, 0/1, 1, 0, 1, 0, 0:further several within" \
+  "1, 0, 0, 0/1, 1, 0, 1, 0, 0:further labelled"; do
+  names=${change%:*}
+  swapped "1, 1, ${names%/*}" "${names#*/}"
+  out=$("$check" --require-kept "$tmp/bad.core") && fail "--require-kept takes ${change%:*}"
   seen=$(printf '%s\n' "$out" |
     sed -n 's/: iterations of a parallel loop may use the same memory$//p' | tr '\n' ' ')
   [ "$seen" = "${change#*:} " ] || fail "with ${change%:*}: $seen"

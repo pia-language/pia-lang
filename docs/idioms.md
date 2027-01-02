@@ -115,7 +115,7 @@ let plus3 (a : u8) (b : u8) (c : u8) : u8
 = plus (plus a b) c
 ```
 
-`plus3` is proved against `plus`'s contract, not its body. Its two calls are two goals, and the outer one is proved from the inner call's postcondition. This is the right shape for a relation, and the cost is one goal per call.
+`plus3` needs nothing of `plus` but its contract. Its two calls are two goals, and the outer one is proved from the inner call's postcondition. This is the right shape for a relation, and the cost is one goal per call.
 
 Where a contract and a type can both say it, the type wins. Range types work with contracts too:
 
@@ -160,7 +160,7 @@ Bodies that differ only in their constants want the constants as parameters, ran
 
 Every goal is its own solver query ([ADR 0032](adr/0032-parallel-sliced-cached-proving.md)), with the function's preconditions and the code before it as assumptions. So the cost of a function grows with how much each query has to carry, and these keep queries small:
 
-- **Functions are proof boundaries.** A loop body moved into a function with its own contract is proved once, and the loop sees only the contract. A caller never sees a callee's body.
+- **Functions are proof boundaries.** A loop body moved into a function with its own contract is proved once, and the loop sees only the contract. The exception is a pure function of scalars, with no loop, buffer or recursion, whose body its callers in the same module see too ([the verifier](verifier.md)).
 - **Keep preconditions linear.** A precondition is assumed in every goal of the function. A product of two variables, or a division by one, in an inequality makes every query nonlinear, which the solver has no decision procedure for. Bound the factors with range types so intervals decide the product, compute it in a helper with `@overflow(saturate)` and a linear contract, or prove the fact once as a lemma. The lint is `nonlinear_contract`.
 - **Split a hard goal.** An `assert` before a hard postcondition is a stepping stone: it is proved on its own, then assumed by the goals after it.
 - **Prove one goal at a time while you work.** `--verify-only=file:line` proves just that goal, with everything before it still assumed, and `--proof-cache` skips goals proved before.

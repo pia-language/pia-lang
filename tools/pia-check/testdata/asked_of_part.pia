@@ -1,0 +1,27 @@
+(* A `requires` that cuts a slice out of a parameter, for raised_test.sh: a call
+   is asked for what it says of that part of the buffer. *)
+module Asked_of_part
+
+let spec sorted (xs : [u8]) : bool
+= forall (i in 0 .. len xs) (j in 0 .. len xs). i <= j ==> xs.[i] <= xs.[j]
+
+let element (bs : [u8]) : u8
+  requires len bs > 5 && bs.[2 ..].[1] < 9
+  ensures result < 9
+= bs.[3]
+
+let length (bs : [u8]) (n : usize) : u8
+  requires n <= len bs && len bs.[n ..] > 2
+  ensures result = bs.[n]
+= bs.[n]
+
+let first (bs : [u8]) (n : usize) : u8
+  requires n <= len bs && n > 2 && sorted bs.[0 .. n]
+  ensures result <= bs.[1]
+= bs.[0]
+
+(* A slice that is cut again for each index. *)
+let each (bs : [u8]) : u8
+  requires 4 < len bs && (forall (i in 0 .. 3). bs.[1 .. 4].[i] < 5)
+  ensures result < 5
+= bs.[2]

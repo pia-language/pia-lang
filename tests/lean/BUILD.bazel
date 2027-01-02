@@ -183,6 +183,20 @@ lean_check_test(
     src = "Sizes.lean",
 )
 
+# Between which two numbers a sum, a difference, a product, a quotient or a
+# remainder is: the rule of pia-check's Spans.pia.
+lean_check_test(
+    name = "spans_test",
+    src = "Spans.lean",
+)
+
+# That two floats compare as their bits do once the sign is taken apart: the rule
+# of pia-check's Floats.pia.
+lean_check_test(
+    name = "floats_test",
+    src = "Floats.lean",
+)
+
 # Where buffers and their parts are in memory, and what is so of each that
 # pia-check's Starts.pia takes a goal to assume.
 lean_check_test(

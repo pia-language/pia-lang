@@ -7,9 +7,9 @@
    `read` is proved to accept only tables whose every index is in range, so
    the checkers over them (Pia.Check.Coverage and Pia.Check.Facts) need no
    test of their own, and
-   every entry is the word of the file that the layout puts there. It
-   trusts piac that a name is listed once: two spellings of one name would
-   be two names. *)
+   every entry is the word of the file that the layout puts there. Two
+   spellings of one name would be two names to the checkers, so pia-check
+   also asks Pia.Check.Once whether the file lists each name once. *)
 module Pia.Check.CoreFile : Reader
 
 interface Reader = sig
@@ -248,7 +248,7 @@ with bare
    first 233, the numbers that
    constant data lists 144, or a name for them first 153, one that any index may be put for 31, a
    number 29, a whole number of a specification 124 (132 as the code has it), and
-   what names an `assume` of the program 53, whatever the number or name, and the
+   what names an `assume` of the program 53, and a float by its bits 172, whatever the number or name, and the
    type of a record with no fields 159, as a type that a generic proof knows
    nothing of is. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
@@ -259,7 +259,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) (ends) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "again " 233 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed test "pia.size_of<" 230 (prefixed ends "!pia.record<\"" 159 `( 0 )))))))))))))))))))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "again " 233 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "bits=" 172 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed test "pia.size_of<" 230 (prefixed ends "!pia.record<\"" 159 `( 0 ))))))))))))))))))))))))) in
   let chain = let (test) (begins) (ends) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -373,9 +373,19 @@ classes [
   [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
   [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
   [ 222; "const to_real" ]; [ 239; "const f32.to_real" ]; [ 239; "const f64.to_real" ]; [ 240; "f32" ]; [ 240; "f64" ];
+  [ 173; "fastmath=#arith.fastmath<none>" ];
+  [ 174; "arith.addf" ]; [ 175; "arith.subf" ]; [ 176; "arith.mulf" ]; [ 177; "arith.divf" ]; [ 178; "arith.negf" ];
+  [ 179; "pia.int_to_float" ]; [ 180; "pia.float_to_int" ]; [ 181; "arith.extf" ]; [ 182; "arith.truncf" ];
+  [ 241; "arith.cmpf" ]; [ 242; "smt.bv.cmp pred=6 : i64" ]; [ 243; "smt.bv.cmp pred=7 : i64" ];
+  [ 166; "fastmath=#arith.fastmath<none> predicate=1 : i64" ];
+  [ 167; "fastmath=#arith.fastmath<none> predicate=2 : i64" ];
+  [ 168; "fastmath=#arith.fastmath<none> predicate=3 : i64" ];
+  [ 169; "fastmath=#arith.fastmath<none> predicate=4 : i64" ];
+  [ 170; "fastmath=#arith.fastmath<none> predicate=5 : i64" ];
+  [ 171; "fastmath=#arith.fastmath<none> predicate=13 : i64" ];
   [ 137; "i1" ]; [ 158; "!pia.integer" ]; [ 249; "!smt.int" ];
   [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 238; "pia.array_of" ];
-  [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 149; "pia.from_bits" ];
+  [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 183; "pia.from_bits" ]; [ 184; "smt.bv.extract lowBit=0 : i32" ];
   [ 210; "pia.rec_tag" ]; [ 211; "pia.rec_payload" ];
   [ 212; "pia.rec_measure" ]; [ 213; "pia.rec_make" ];
   [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ];

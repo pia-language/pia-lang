@@ -12,10 +12,12 @@
 #include <thread>
 #include <utility>
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SMT/IR/SMTDialect.h"
 #include "mlir/Dialect/SMT/IR/SMTOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Matchers.h"
 #include "pia-solve/Signature.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
@@ -168,6 +170,21 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
 // worth having, so `unknown` within the budget leaves the arm as it is.
 constexpr unsigned kProbeBudget = 20'000;
 
+// Whether a probe's query rests only on what the module proves: no
+// `assume`, no theory axiom, and no contract of an extern, of an import
+// its module takes on trust or of a lowering not proved (#685, #807).
+static bool restsOnProofs(mlir::ModuleOp module, const Query &q) {
+  if (q.smtlib.empty() || !q.reached || !q.assumes.empty() || !q.axioms.empty())
+    return false;
+  for (const std::string &c : q.contracts) {
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
+    if (!f || f->hasAttr("pia.extern") || f->hasAttr("pia.trusted_contract") ||
+        (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
+      return false;
+  }
+  return true;
+}
+
 void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
                const Options &options, Stats &st) {
   if (probes.empty())
@@ -178,21 +195,16 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
     bool asked = false;
     bool dead = false;
     unsigned long long cost = 0;
+    std::vector<std::string> contracts; // those its query assumed
   };
   std::vector<Result> results(probes.size());
   auto probe = [&](const Probe &pr, Result &res) {
     std::vector<Goal> unused;
     Query q = buildQuery(module, scan, pr.fn, pr.width,
                          static_cast<int>(pr.goal), unused);
-    if (q.smtlib.empty() || !q.reached || !q.assumes.empty() ||
-        !q.axioms.empty())
+    if (!restsOnProofs(module, q))
       return;
-    for (const std::string &c : q.contracts) {
-      auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
-      if (!f || f->hasAttr("pia.extern") ||
-          (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
-        return;
-    }
+    res.contracts = q.contracts;
     res.asked = true;
     z3::context ctx;
     z3::params p(ctx);
@@ -230,6 +242,7 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
   };
   runWorkers(threads, options.onCallingThread, worker);
   llvm::DenseMap<Operation *, llvm::SmallVector<int64_t, 2>> dead;
+  llvm::DenseMap<Operation *, llvm::SetVector<mlir::Attribute>> on;
   for (size_t k = 0; k < probes.size(); ++k) {
     const Result &res = results[k];
     st.probes += res.asked;
@@ -238,25 +251,18 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
       continue;
     ++st.deadArms;
     dead[probes[k].op].push_back(probes[k].arm);
+    for (const std::string &c : res.contracts)
+      on[probes[k].op].insert(mlir::StringAttr::get(module.getContext(), c));
   }
+  // The contracts of this module among them may yet turn out to rest on a
+  // trusted item (classifyTrust).
+  for (auto &[op, contracts] : on)
+    op->setAttr(
+        "pia.dead_arms_on",
+        mlir::ArrayAttr::get(module.getContext(), contracts.getArrayRef()));
   for (auto &[op, arms] : dead)
     op->setAttr("pia.dead_arms",
                 mlir::DenseI64ArrayAttr::get(module.getContext(), arms));
-}
-
-// Whether a probe's query rests only on what the module proves: no
-// `assume`, no theory axiom, and no contract of an extern or of a lowering
-// not proved (#685, #807).
-static bool restsOnProofs(mlir::ModuleOp module, const Query &q) {
-  if (q.smtlib.empty() || !q.reached || !q.assumes.empty() || !q.axioms.empty())
-    return false;
-  for (const std::string &c : q.contracts) {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
-    if (!f || f->hasAttr("pia.extern") ||
-        (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
-      return false;
-  }
-  return true;
 }
 
 void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
@@ -578,9 +584,9 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   std::vector<const Proof *> work;
   std::set<std::pair<std::string, int64_t>> asked;
   for (auto &[key, prs] : trusted) {
-    bool fact = llvm::any_of(prs, [&](const Proof *pr) {
-      return narrowsFact(outcomes[pr->outcome].kind);
-    });
+    bool fact = options.narrowAll || llvm::any_of(prs, [&](const Proof *pr) {
+                  return narrowsFact(outcomes[pr->outcome].kind);
+                });
     if (!fact)
       continue;
     asked.insert(key);
@@ -933,12 +939,14 @@ static Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
     if (h.result == z3::unknown)
       h.reason = solver.reason_unknown();
     if (h.result == z3::sat) {
-      z3::model m = solver.get_model();
-      std::vector<std::string> values =
-          solve::modelValues(ctx, m, q.symbols, width);
+      solve::SolverCost spent;
+      std::vector<std::string> values = solve::counterexampleValues(
+          solver, q.symbols, width, solveOptions(options), spent);
+      out.cost += spent.rlimit;
       for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
-        h.values.push_back(
-            {q.decls[i].display, displayValue(q.decls[i], values[i])});
+        if (!values[i].empty())
+          h.values.push_back(
+              {q.decls[i].display, displayValue(q.decls[i], values[i])});
     }
   } catch (const z3::exception &e) {
     h.result = z3::unknown;
@@ -962,6 +970,72 @@ static Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
     options.proofMemory->store(key, std::move(e));
   }
   return h;
+}
+
+std::vector<Wrong> checkExterns(mlir::ModuleOp module, const Options &options,
+                                Stats &st) {
+  std::vector<Wrong> wrong;
+  auto claims = [](mlir::func::FuncOp f) {
+    return llvm::any_of(
+        f.getBody().getOps<contract::EnsuresOp>(), [](contract::EnsuresOp e) {
+          return !mlir::matchPattern(e.getPredicate(), mlir::m_One());
+        });
+  };
+  std::vector<mlir::func::FuncOp> externs;
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    if (!f.isExternal() && f->hasAttr("pia.extern") &&
+        !f->hasAttr("pia.model") && claims(f))
+      externs.push_back(f);
+  if (externs.empty())
+    return wrong;
+  // In a copy, each stub assumes what it promises, as its callers do, and
+  // then has a goal to ask for: its hypotheses are its contract and types.
+  mlir::OwningOpRef<mlir::ModuleOp> copy(module.clone());
+  mlir::SymbolTable symbols(*copy);
+  std::vector<mlir::func::FuncOp> stubs;
+  for (mlir::func::FuncOp f : externs) {
+    auto stub = symbols.lookup<mlir::func::FuncOp>(f.getSymName());
+    stub->removeAttr("pia.extern");
+    for (auto e : llvm::make_early_inc_range(
+             stub.getBody().getOps<contract::EnsuresOp>())) {
+      mlir::OpBuilder b(e);
+      contract::AssumeOp::create(b, e.getLoc(), e.getPredicate());
+      e.erase();
+    }
+    mlir::OpBuilder b(stub.getBody().back().getTerminator());
+    auto no =
+        mlir::arith::ConstantOp::create(b, f.getLoc(), b.getBoolAttr(false));
+    contract::ObligationOp::create(b, f.getLoc(),
+                                   contract::ObligationKind::assert_, no);
+    stubs.push_back(stub);
+  }
+  const ModuleScan scan(*copy);
+  for (auto [f, stub] : llvm::zip(externs, stubs)) {
+    unsigned width = encodingWidth(*copy, stub, &symbols);
+    std::vector<Goal> goals;
+    buildQuery(*copy, scan, stub, width, -1, goals);
+    if (goals.empty())
+      continue;
+    Outcome out;
+    ++st.vacuityChecks;
+    Hypotheses h = askHypotheses(*copy, scan, stub, width, goals.size() - 1,
+                                 /*allAxioms=*/false, options, st, out);
+    st.vacuityCost += out.cost;
+    if (h.result == z3::unknown)
+      ++st.vacuityUnknown;
+    if (h.result != z3::unsat)
+      continue;
+    ++st.vacuous;
+    out.status = Status::Failed;
+    out.kind = contract::ObligationKind::ensures;
+    out.where = formatLoc(f.getLoc());
+    out.function = f.getSymName().str();
+    out.claim = cat("the contract of the extern '", out.function, "' can hold");
+    out.method = "what it requires, ensures and says in its types contradict "
+                 "each other, so a call of it proves anything";
+    wrong.push_back({f, std::move(out)});
+  }
+  return wrong;
 }
 
 void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
@@ -1095,8 +1169,10 @@ void checkRefutable(mlir::ModuleOp module, const ModuleScan &scan,
       if (r == z3::sat) {
         z3::model m = solver.get_model();
         out.model = model;
-        std::vector<std::string> values =
-            solve::modelValues(ctx, m, q.symbols, w);
+        solve::SolverCost spent;
+        std::vector<std::string> values = solve::counterexampleValues(
+            solver, q.symbols, w, solveOptions(options), spent);
+        out.cost += spent.rlimit;
         std::string shown;
         auto show = [&](const std::string &name, const std::string &value) {
           // A value of an abstract sort has no name but the solver's.

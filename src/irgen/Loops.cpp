@@ -120,19 +120,29 @@ R Gen::genIf(const Node &n, Type expected) {
 }
 
 // The bounds of `lo..hi`, joined to one range type. Two literals count
-// as usize, the type loops and quantifiers most often range over.
+// as usize, the type loops and quantifiers most often range over, unless
+// one is below zero: `-2 .. 3` ranges over int{-2..3} (#2565).
 std::optional<std::pair<TV, TV>> Gen::genRange(const Node &range) {
   const Node &lo = *range.kids[0], &hi = *range.kids[1];
-  Type expected = isLiteral(lo) && isLiteral(hi) ? types_.usize() : Type();
+  std::optional<llvm::APInt> loInt = unsuffixedInt(lo);
+  std::optional<llvm::APInt> hiInt = unsuffixedInt(hi);
+  const bool below =
+      (loInt && loInt->isNegative()) || (hiInt && hiInt->isNegative());
+  Type expected;
+  if (loInt && hiInt && below)
+    expected = join(IntType::get(&ctx_, *loInt, *loInt),
+                    IntType::get(&ctx_, *hiInt, *hiInt));
+  else if (isLiteral(lo) && isLiteral(hi))
+    expected = types_.usize();
   std::optional<std::pair<TV, TV>> ops;
   // An integer literal beside a bound of range type joins it rather than
   // taking its type, so `0 .. n` with `n : int{1..31}` ranges over
-  // int{0..31} (#491).
-  if (std::optional<llvm::APInt> v = unsuffixedInt(lo); v && !isLiteral(hi))
-    ops = genLiteralBound(lo, *v, hi, true);
-  else if (std::optional<llvm::APInt> w = unsuffixedInt(hi);
-           w && !isLiteral(lo))
-    ops = genLiteralBound(hi, *w, lo, false);
+  // int{0..31} (#491). So does one below zero beside a literal with a
+  // suffix, as in `-2 .. 3i32`.
+  if (loInt && !hiInt && (below || !isLiteral(hi)))
+    ops = genLiteralBound(lo, *loInt, hi, true);
+  else if (hiInt && !loInt && (below || !isLiteral(lo)))
+    ops = genLiteralBound(hi, *hiInt, lo, false);
   else
     ops = genOperands(lo, hi, expected);
   if (!ops)

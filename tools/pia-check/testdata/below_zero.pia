@@ -1,0 +1,52 @@
+(* Loops whose bounds may be less than 0: what piac says of the variable after
+   one is another fact than for a loop that only counts up from 0. *)
+
+(* Every whole number from one to another, and how many there are. *)
+let between (lo : i32) (hi : i32) : i64
+  requires lo <= hi
+  ensures result = hi - lo
+= let n : mutable i64 = 0 in
+  for i in lo .. hi
+    invariant n = i - lo
+  do n <- n + 1 done;
+  n
+
+(* From a number below 0 to one that may be either. *)
+let over (top : int{-20..20}) : int{0..40}
+= let n : mutable int{0..40} = 0 in
+  for i in -20 .. top
+    invariant n = i + 20
+  do n <- n + 1 done;
+  n
+
+(* The cells around one, where an offset may be less than 0. *)
+let blurred (xs : [u8]) (at : int{2..60000}) : u16
+  requires len xs > at + 2 && len xs < 65536
+  ensures result <= 1275
+= let s : mutable u16 = 0 in
+  for d in -2i32 .. 3
+    invariant s <= 255 * (d + 2)
+  do
+    let k = at + d in
+    s <- s + xs.[k]
+  done;
+  s
+
+(* To a number that is worked out. *)
+let down_to (n : i16) : i32
+  requires n > -100
+  ensures result = n + 99
+= let c : mutable i32 = 0 in
+  for i in -100 .. n - 1
+    invariant c = i + 100
+  do c <- c + 1 done;
+  c
+
+(* Between two numbers below 0. *)
+let under () : i32
+  ensures result = 2
+= let c : mutable i32 = 0 in
+  for i in -5i32 .. -3
+    invariant c = i + 5
+  do c <- c + 1 done;
+  c

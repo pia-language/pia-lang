@@ -197,38 +197,42 @@ expect 0 "$core" "5 more say what a goal of the same operation"
 expect 0 "$core" "4 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
-expect 0 "$tmp/bad.core" "4 more say what a goal of the same operation"
-expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/slice<!pia.int<0, 255>/slice<!pia.int<0, 256>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "4 facts that goals assume are what the contract of a function called promises"
+expect 0 "$tmp/worse.core" "2 more are a loop's invariant"
 expect 0 "$tmp/worse.core" "3 more say what a goal of the same operation"
 
 # A goal on entry may ask for an invariant under several such ranges, one within
 # the other or one for each element that a quantifier reads, or under the lower
 # half of one: not where the type of the buffer and of what a load
-# of it gives says another range, or nothing does. With only the types to say it, one
-# counts that has no quantifier, and without them it leans on two facts that count as
-# taken on the compiler's word.
+# of it gives says another range. The types are enough to say it, and without them
+# one fewer counts, and others are taken on the compiler's word.
 core=$tmp/eased.core
 "$piac" --verify --no-lint --core-file="$core" "$eased" >/dev/null ||
   fail "piac, on eased"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
-expect 0 "$tmp/bad.core" "4 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "3 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/pia.int<0, 4294967295>/pia.int<0, 4294967296>/g' "$tmp/bad.core" >"$tmp/worse.core"
-expect 0 "$tmp/worse.core" "8 more are taken on the compiler's word"
+expect 0 "$tmp/worse.core" "6 more are taken on the compiler's word"
 
 # Where an invariant has one quantifier in another, its goals have conditions
-# between the two that only say such a range: not where nothing says it.
+# between the two that only say such a range: not where nothing says it. That a
+# number is no less than 0 both types still say when each has a greatest one more.
 core=$tmp/twofold.core
 "$piac" --verify --no-lint --core-file="$core" "$twofold" >/dev/null ||
   fail "piac, on twofold"
 expect 0 "$core" "12 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "12 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/slice<!pia.int<0, 18446744073709551615>/slice<!pia.int<0, 18446744073709551616>/g; s/slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "6 more are a loop's invariant"
+expect 0 "$tmp/worse.core" "16 more are taken on the compiler's word"
 
 # A value that an `abort` stands for, and the name a goal has for it, are each
 # new, so their range can be met, and what the goal before proved counts: not
@@ -350,11 +354,12 @@ while [ "$i" -le 257 ]; do
   [ "$got" -lt 5 ] || fail "what a call leaves, with word $i another: $got"
   i=$((i + 1))
 done
-# What the slice has before the call no goal reads, so some buffer has that: not
-# when a fact before says something else of it.
+# What the slice has before the call is so by the code too, though a fact before says
+# something else of it: that one is then what nothing here shows.
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + $(word 5) + $(word 6) + 16)) 41
-expect 0 "$tmp/bad.core" "4 more say of an element of a buffer"
+expect 0 "$tmp/bad.core" "5 more say of an element of a buffer"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 
 # In a parallel loop an iteration finds in its own cells what it left there, and
 # those of no iteration are after the loop what they were: not when a word of
@@ -379,9 +384,10 @@ for range in "70 80" "132 140" "323 333" "535 545" "704 714" "785 793"; do
 done
 # Nor when the loop is not one whose iterations each have a tile, or what the
 # operation in it names is not the tile.
-for change in "pia.spread/pia.sprexd 10" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 18" \
-  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 19" "1, 1, 0, 1, 0, 0/1, 1, 0, 0, 1, 0 23"; do
-  LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+for change in "pia.spread/pia.sprexd 10" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 17" \
+  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 18"; do
+  names=${change% *}
+  swapped "${names%/*}" "${names#*/}"
   expect 0 "$tmp/bad.core" "
 ${change##* } more say of an element of a buffer"
 done
@@ -439,7 +445,7 @@ expect 0 "$core" "6 more are taken on the compiler's word"
 for change in "slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536> 1 9" \
   "slice<!pia.int<0, 18446744073709551615>/slice<!pia.int<1, 18446744073709551615> 0 9" \
   "slice<!pia.int<0, 4294967295>/slice<!pia.int<0, 1294967295> 1 11" \
-  "pia.address/pia.addrexx 3 22" "pia.view/pia.vixw 3 8" "pia.rem/pia.xem 2 10" \
+  "pia.address/pia.addrexx 3 20" "pia.view/pia.vixw 3 8" "pia.rem/pia.xem 2 10" \
   "bv<18446744073709551615>/bv<18446744073709551614> 8 24"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
@@ -498,7 +504,7 @@ core=$tmp/clamped.core
 expect 0 "$core" "2 promises that calls rely on are what a goal"
 expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
 for change in "int<0, 255>/int<0, 256>" "bv<255>/bv<254>" "smt.ite/smt.itx" \
-  "smt.and/smt.orr" "pred=1/pred=3"; do
+  "smt.and/smt.orr" "pred=1/pred=4"; do
   LC_ALL=C sed "s/$change/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 2 more are of a function whose goals are not known to claim them"

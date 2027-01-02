@@ -28,6 +28,9 @@ the call's own terms put for the contract's constants. This file proves:
    of such clauses, one under a quantifier too, where the terms put for a
    clause's constants may read its variable, but none that a quantifier of the
    clause's own has there.
+   `spans_sound` (tools/pia-check/Spans.pia): or of a number worked out from
+   names, by the types of those, and `fitted_sound` (tools/pia-check/Fitted.pia)
+   by the type that the code gives a loop's variable.
    `kind_sound` (tools/pia-check/Contents.pia): what such a clause asks of an
    element of an array may be what the type of its elements says, and
    `number_sound`: what it asks of a name for a number what that one's says.
@@ -58,11 +61,15 @@ the call's own terms put for the contract's constants. This file proves:
    condition that asks for less.
    `looser_sound`: and where the goals ask for less under conditions that
    always hold, one quantifier within another.
+   `guarded_sound`: and where the goals ask first whether a shift is in range,
+   which their facts say.
    `needless_sound`: a goal that asks for something under conditions that
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
-   variable there can be met, whatever is true. `end_sound`
+   variable there can be met, whatever is true (`capped_bits`, and that it is
+   needed, `capped_needed`), `exit_by_sound` of steps that
+   are not 1, by `step_bits`. `end_sound`
    (tools/pia-check/Ends.pia): the condition that a `while` loop ended by is
    not so there, of the values it left.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
@@ -95,14 +102,15 @@ the call's own terms put for the contract's constants. This file proves:
    values, `clear_needed` of a repeated claim that reads a name,
    `entry_needed` of a body that assumes more than its contract asks for,
    `bare_needed` of an axiom that names a constant, `one_needed` of a loop
-   that takes steps of two, `flat_needed` of a clause with a quantifier that
+   that takes steps of two up to the greatest number there is, `flat_needed` of a clause with a quantifier that
    is given a term with the variable it binds, and `left_needed`,
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
    that was proved on entry on another path, `unsaid_needed` of a constant
-   that a call gives a value and the loop is taken to, and `still_needed` of
-   one that an iteration made and the loop is taken to leave as it is, and
-   `own_needed` of a contract that has another term for a parameter.
+   that a call gives a value and the loop is taken to, `still_needed` of
+   one that an iteration made and the loop is taken to leave as it is,
+   `turned_needed` of one whose first value and value after a round are those
+   of another loop, and `own_needed` of a contract that has another term for a parameter.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`, which `borne_sound` gives for the
@@ -379,28 +387,34 @@ structure Counts (S : Sem U) (lt ge eq add minus rem one zero : Op) : Prop where
   near : ∀ g h e, g e = h e →
     S.yes (S.op lt [S.op add [g, S.op minus [h]], S.op one []] e)
   whole : ∀ g e, S.op rem [g, S.op one []] e = S.op zero [] e
+  swap : ∀ g h j e, g e = h e → S.yes (S.op lt [h, j] e) → S.yes (S.op lt [g, j] e)
 
 /-- What piac says of k, the variable of a loop from lo to hi by ones, after
-it: `leaves` in Exits.pia. -/
-inductive Leaves (lt ge eq add minus rem one zero : Op) (k : Nat) (lo hi : Term) : Term → Prop where
-  | stays : Leaves lt ge eq add minus rem one zero k lo hi
+it: `leaves` in Exits.pia. `short` is what it says where hi may be below 0. -/
+inductive Leaves (lt ge eq add minus rem one zero : Op) (free : Prop) (k : Nat) (lo hi : Term) : Term → Prop where
+  | stays : Leaves lt ge eq add minus rem one zero free k lo hi
       (.app .imp [.app .neg [.app lt [lo, hi]], .app eq [.con k, lo]])
-  | ends {x} : Leaves lt ge eq add minus rem one zero k lo hi
+  | ends {x} : Leaves lt ge eq add minus rem one zero free k lo hi
       (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
         .app lt [.app add [.con k, .app minus [hi]], .app one []]],
         .app eq [.app rem [x, .app one []], .app zero []]]])
-  | under {p t} : Leaves lt ge eq add minus rem one zero k lo hi t →
-      Leaves lt ge eq add minus rem one zero k lo hi (.app .imp [p, t])
+  | short {x} (_ : free) : Leaves lt ge eq add minus rem one zero free k lo hi
+      (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
+        .app lt [.con k, .app add [hi, .app one []]]],
+        .app eq [.app rem [x, .app one []], .app zero []]]])
+  | under {p t} : Leaves lt ge eq add minus rem one zero free k lo hi t →
+      Leaves lt ge eq add minus rem one zero free k lo hi (.app .imp [p, t])
 
 /-- `left`: when lo, hi and the facts before do not read k, it has a value
 that meets all of this at once, whatever is true: hi where lo is less, and
-lo where not. -/
-theorem exit_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi : Term}
+lo where not. Where `free`, the facts say that hi is less than one more. -/
+theorem exit_sound (S : Sem U) {G : Asg U → Prop} {free : Prop} {k : Nat} {lo hi : Term}
     {lt ge eq add minus rem one zero : Op} (hS : Counts S lt ge eq add minus rem one zero)
     (hlo : Free (· = k) lo) (hhi : Free (· = k) hi)
+    (capped : free → ∀ a, G a → Holds S a (.app lt [hi, .app add [hi, .app one []]]))
     (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
     ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧
-      ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S b t := by
+      ∀ t, Leaves lt ge eq add minus rem one zero free k lo hi t → Holds S b t := by
   classical
   let v : U := if Holds S a (.app lt [lo, hi]) then eval S a hi (fun _ => default)
     else eval S a lo (fun _ => default)
@@ -426,6 +440,15 @@ theorem exit_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi : Term}
       have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
       have e : b k = eval S b hi (fun _ => default) := by rw [hk, ehi]; simp [v, h']
       exact ⟨⟨hS.least _ _ _ e, hS.near _ _ _ e⟩, hS.whole _ _⟩
+  | short hf =>
+      have up : Holds S b (.app lt [hi, .app add [hi, .app one []]]) :=
+        capped hf b (hb a b (fun c hc => (hba c hc).symm) ha)
+      unfold Holds at up ⊢; simp only [eval, evals] at up ⊢
+      rw [S.imp, S.both, S.both, hS.same]
+      intro h
+      have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
+      have e : b k = eval S b hi (fun _ => default) := by rw [hk, ehi]; simp [v, h']
+      exact ⟨⟨hS.least _ _ _ e, hS.swap _ _ _ _ e up⟩, hS.whole _ _⟩
   | under _ ih =>
       unfold Holds at ih ⊢; simp only [eval, evals]
       rw [S.imp]
@@ -440,6 +463,27 @@ theorem exit_bits {w : Nat} (hw : 1 < w) (h x : BitVec w) :
   · apply BitVec.eq_of_toInt_eq
     rw [BitVec.toInt_srem, BitVec.toInt_one hw]; simp
 
+/-- What `capped` is for: a number of 68 bits or more that is below 7 times 2 to
+the 64 is less than one more. -/
+theorem capped_bits {w : Nat} (hw : 68 ≤ w) (h : BitVec w) (top : h.toInt < 7 * 2 ^ 64) :
+    h.slt (h + 1#w) = true := by
+  have hp : (2 : Int) ^ 68 ≤ ((2 ^ w : Nat) : Int) := by
+    have : (2 : Nat) ^ 68 ≤ 2 ^ w := Nat.pow_le_pow_right (by omega) hw
+    exact_mod_cast this
+  have low := BitVec.le_toInt h
+  have e : (2 : Int) ^ w = 2 * 2 ^ (w - 1) := by
+    obtain ⟨n, rfl⟩ : ∃ n, w = n + 1 := ⟨w - 1, by omega⟩
+    simp [Int.pow_succ, Int.mul_comm]
+  have hq : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by simp
+  rw [BitVec.slt_iff_toInt_lt, BitVec.toInt_add, BitVec.toInt_one (by omega), Int.bmod_eq_of_le (by omega) (by omega)]
+  omega
+
+/-- And the greatest number there is is not: no k is no less than it and less
+than one more. -/
+theorem capped_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
+    ∀ k : BitVec 8, ¬ (hi.sle k = true ∧ k.slt (hi + 1#8) = true) :=
+  ⟨127#8, by decide, by decide⟩
+
 /-- `met`: after a loop from 0 to hi by ones, where hi is no less than 0, the
 variable is hi, by the two facts that say what it is and the one that says
 that. -/
@@ -448,16 +492,21 @@ theorem met_sound (S : Sem U) {k : Nat} {hi : Term} {le lt ge eq add minus rem o
     (top : ∀ z h e, ¬ S.yes (S.op lt [z, h] e) → S.yes (S.op le [z, h] e) → z e = h e)
     (meet : ∀ g h e, S.yes (S.op ge [g, h] e) → S.yes (S.op lt [S.op add [g, S.op minus [h]], S.op one []] e) →
       S.yes (S.op le [S.op zero [], h] e) → g e = h e)
-    {x r : Term} (a : Asg U)
+    (meet' : ∀ g h e, S.yes (S.op ge [g, h] e) → S.yes (S.op lt [g, S.op add [h, S.op one []]] e) → g e = h e)
+    {x r near : Term} (a : Asg U)
+    (form : near = .app lt [.app add [.con k, .app minus [hi]], .app one []] ∨
+      near = .app lt [.con k, .app add [hi, .app one []]])
     (stays : Holds S a (.app .imp [.app .neg [.app lt [.app zero [], hi]], .app eq [.con k, .app zero []]]))
     (ends : Holds S a (.app .imp [.app lt [.app zero [], hi], .app .both [.app .both [.app ge [.con k, hi],
-      .app lt [.app add [.con k, .app minus [hi]], .app one []]], .app eq [.app rem [x, .app one []], .app zero []]]]))
+      near], .app eq [.app rem [x, .app one []], .app zero []]]]))
     (floor : Holds S a (.app .both [.app le [.app zero [], hi], r])) :
     Holds S a (.app eq [.con k, hi]) := by
   unfold Holds at *
-  simp only [eval, evals, S.imp, S.neg, S.both, hS.same] at *
-  by_cases h : S.yes (S.op lt [S.op zero [], eval S a hi] fun _ => default)
+  rcases form with rfl | rfl <;> simp only [eval, evals, S.imp, S.neg, S.both, hS.same] at * <;>
+    by_cases h : S.yes (S.op lt [S.op zero [], eval S a hi] fun _ => default)
   · exact meet _ _ _ (ends h).1.1 (ends h).1.2 floor.1
+  · exact (stays h).trans (top _ _ _ h floor.1)
+  · exact meet' _ _ _ (ends h).1.1 (ends h).1.2
   · exact (stays h).trans (top _ _ _ h floor.1)
 
 /-- What `met_sound` asks, of a bit-vector's operators. -/
@@ -480,6 +529,26 @@ theorem met_bits {w : Nat} (hw : 1 < w) (g h : BitVec w) (h0 : (0#w).sle h = tru
     rw [← BitVec.sub_eq_add_neg, BitVec.slt_iff_toInt_lt, e1, BitVec.toInt_sub, Int.bmod_eq_of_le (by omega) (by omega)] at hl
     apply BitVec.eq_of_toInt_eq; omega
 
+/-- And of the other form, whatever h is. -/
+theorem met_short_bits {w : Nat} (hw : 1 < w) (g h : BitVec w) (hg : h.sle g = true)
+    (hl : g.slt (h + 1#w) = true) : g = h := by
+  have e1 := BitVec.toInt_one hw
+  have b1 := BitVec.toInt_lt (x := h)
+  have b2 := BitVec.le_toInt h
+  have b3 := BitVec.le_toInt g
+  have hp : (2 : Int) ^ w = 2 * 2 ^ (w - 1) := by
+    obtain ⟨n, rfl⟩ : ∃ n, w = n + 1 := ⟨w - 1, by omega⟩
+    simp [Int.pow_succ, Int.mul_comm]
+  have hq : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by simp
+  rw [BitVec.sle_iff_toInt_le] at hg
+  rw [BitVec.slt_iff_toInt_lt, BitVec.toInt_add, e1] at hl
+  apply BitVec.eq_of_toInt_eq
+  by_cases c : h.toInt + 1 < 2 ^ (w - 1)
+  · rw [Int.bmod_eq_of_le (by omega) (by omega)] at hl; omega
+  · have : (h.toInt + 1).bmod (2 ^ w) = h.toInt + 1 - (2 ^ w : Nat) := by
+      rw [← Int.sub_bmod_right, Int.bmod_eq_of_le (by omega) (by omega)]
+    omega
+
 /-- Without the third fact there may be another: of four bits, 0 less -8 is
 -8, which is less than 1, though 0 is not -8. -/
 theorem floor_needed : ∃ g h : BitVec 4, h.sle g = true ∧ (g + -h).slt 1#4 = true ∧ g ≠ h :=
@@ -490,6 +559,103 @@ number there is, and the steps go past it. -/
 theorem one_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
     ∀ k : BitVec 8, ¬ (hi.sle k = true ∧ (k + -hi).slt 2#8 = true ∧ k.srem 2#8 = 0#8) :=
   ⟨127#8, by decide, by decide⟩
+
+/-- What piac says of k, the variable of a loop from lo to hi by steps of d. -/
+inductive LeavesBy (lt ge eq add minus rem zero : Op) (k : Nat) (lo hi d : Term) : Term → Prop where
+  | stays : LeavesBy lt ge eq add minus rem zero k lo hi d
+      (.app .imp [.app .neg [.app lt [lo, hi]], .app eq [.con k, lo]])
+  | ends : LeavesBy lt ge eq add minus rem zero k lo hi d
+      (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
+        .app lt [.app add [.con k, .app minus [hi]], d]],
+        .app eq [.app rem [.app add [.con k, .app minus [lo]], d], .app zero []]]])
+  | under {p t} : LeavesBy lt ge eq add minus rem zero k lo hi d t →
+      LeavesBy lt ge eq add minus rem zero k lo hi d (.app .imp [p, t])
+
+/-- x is where a loop from l to h by steps of d stops: no less than h, less than
+d past it, and a whole number of steps from l. -/
+def Stops (S : Sem U) (lt ge add minus rem zero : Op) (l h d x : U) : Prop :=
+  ∀ e : Env U, ∀ k lo hi st : Env U → U, k e = x → lo e = l → hi e = h → st e = d →
+    S.yes (S.op ge [k, hi] e) ∧ S.yes (S.op lt [S.op add [k, S.op minus [hi]], st] e) ∧
+      S.op rem [S.op add [k, S.op minus [lo]], st] e = S.op zero [] e
+
+/-- `left`, of a loop by steps of d, a literal: when there is a number where such
+a loop stops, which `room` is for (`step_bits`), k can be that, or lo where the
+loop does not run. -/
+theorem exit_by_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi d : Term}
+    {lt ge eq add minus rem zero : Op} (same : ∀ g h e, S.yes (S.op eq [g, h] e) ↔ g e = h e)
+    (hlo : Free (· = k) lo) (hhi : Free (· = k) hi) (hd : Free (· = k) d)
+    (room : ∀ a, G a → Holds S a (.app lt [lo, hi]) → ∃ x, Stops S lt ge add minus rem zero
+      (eval S a lo fun _ => default) (eval S a hi fun _ => default) (eval S a d fun _ => default) x)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧
+      ∀ t, LeavesBy lt ge eq add minus rem zero k lo hi d t → Holds S b t := by
+  classical
+  have pick : ∃ x, (¬ Holds S a (.app lt [lo, hi]) → x = eval S a lo fun _ => default) ∧
+      (Holds S a (.app lt [lo, hi]) → Stops S lt ge add minus rem zero (eval S a lo fun _ => default)
+        (eval S a hi fun _ => default) (eval S a d fun _ => default) x) := by
+    by_cases h : Holds S a (.app lt [lo, hi])
+    · obtain ⟨x, hx⟩ := room a ha h
+      exact ⟨x, fun n => absurd h n, fun _ => hx⟩
+    · exact ⟨_, fun _ => rfl, fun y => absurd y h⟩
+  obtain ⟨v, hstay, hstop⟩ := pick
+  let b : Asg U := fun c => if c = k then v else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  have elo : eval S b lo = eval S a lo := eval_free S (N := (· = k)) hba lo hlo
+  have ehi : eval S b hi = eval S a hi := eval_free S (N := (· = k)) hba hi hhi
+  have ed : eval S b d = eval S a d := eval_free S (N := (· = k)) hba d hd
+  have hlt : Holds S b (.app lt [lo, hi]) ↔ Holds S a (.app lt [lo, hi]) := by
+    simp only [Holds, eval, evals, elo, ehi]
+  have hk : b k = v := by simp [b]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, fun t ht => ?_⟩
+  induction ht with
+  | stays =>
+      unfold Holds; simp only [eval, evals]
+      rw [S.imp, S.neg, same]
+      intro h
+      have h' : ¬ Holds S a (.app lt [lo, hi]) := fun g => h (by simpa [Holds, eval, evals] using hlt.2 g)
+      rw [hk, elo]; exact hstay h'
+  | ends =>
+      unfold Holds; simp only [eval, evals]
+      rw [S.imp, S.both, S.both, same]
+      intro h
+      have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
+      have := hstop h' (fun _ => default) (fun _ => b k) (eval S b lo) (eval S b hi) (eval S b d)
+        hk (by rw [elo]) (by rw [ehi]) (by rw [ed])
+      exact ⟨⟨this.1, this.2.1⟩, this.2.2⟩
+  | under _ ih =>
+      unfold Holds at ih ⊢; simp only [eval, evals]
+      rw [S.imp]
+      exact fun _ => ih
+
+/-- There is such a number of 68 bits or more, where both ends have no sign and
+are below 2 to the 66, and the step is below 2 to the 64 and not 0. -/
+theorem step_bits {w : Nat} (hw : 68 ≤ w) (lo hi d : BitVec w) (l0 : 0 ≤ lo.toInt) (h0 : 0 ≤ hi.toInt)
+    (hl : lo.toInt < 2 ^ 66) (hh : hi.toInt < 2 ^ 66) (d0 : 0 < d.toInt) (hd : d.toInt < 2 ^ 64)
+    (lt : lo.slt hi = true) :
+    ∃ x : BitVec w, hi.sle x = true ∧ (x + -hi).slt d = true ∧ (x + -lo).srem d = 0#w := by
+  rw [BitVec.slt_iff_toInt_lt] at lt
+  have hp : (2 : Int) ^ 68 ≤ ((2 ^ w : Nat) : Int) := by
+    have : (2 : Nat) ^ 68 ≤ 2 ^ w := Nat.pow_le_pow_right (by omega) hw
+    exact_mod_cast this
+  let n : Int := (hi.toInt - lo.toInt + d.toInt - 1) / d.toInt
+  have e1 : d.toInt * n ≤ hi.toInt - lo.toInt + d.toInt - 1 := Int.mul_ediv_self_le (by omega)
+  have e2 : hi.toInt - lo.toInt + d.toInt - 1 < d.toInt * n + d.toInt := by
+    have := Int.lt_mul_ediv_self_add (x := hi.toInt - lo.toInt + d.toInt - 1) d0
+    exact this
+  let m : Int := d.toInt * n
+  have e1' : m ≤ hi.toInt - lo.toInt + d.toInt - 1 := e1
+  have e2' : hi.toInt - lo.toInt + d.toInt - 1 < m + d.toInt := e2
+  have small : ∀ z : Int, 0 ≤ z → z < 2 ^ 67 → (z.bmod (2 ^ w)) = z := fun z a b =>
+    Int.bmod_eq_of_le (by omega) (by omega)
+  have hx : (BitVec.ofInt w (lo.toInt + m)).toInt = lo.toInt + m := by
+    rw [BitVec.toInt_ofInt]; exact small _ (by omega) (by omega)
+  refine ⟨BitVec.ofInt w (lo.toInt + m), ?_, ?_, ?_⟩
+  · rw [BitVec.sle_iff_toInt_le, hx]; omega
+  · rw [← BitVec.sub_eq_add_neg, BitVec.slt_iff_toInt_lt, BitVec.toInt_sub, hx, small _ (by omega) (by omega)]; omega
+  · apply BitVec.eq_of_toInt_eq
+    rw [← BitVec.sub_eq_add_neg, BitVec.toInt_srem, BitVec.toInt_sub, hx, small _ (by omega) (by omega), BitVec.toInt_zero]
+    have : lo.toInt + m - lo.toInt = d.toInt * n := by show lo.toInt + d.toInt * n - lo.toInt = _; omega
+    rw [this]; exact Int.mul_tmod_right _ _
 
 /-- The variables' values, but x for variable v. -/
 def Env.at (e : Env U) (v : Nat) (x : U) : Env U := fun w => if w = v then x else e w
@@ -530,10 +696,18 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
   | some {F G Q : Asg U → Prop} {k : Nat} {e : Term} : Chain S F G → Free (· = k) e →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       (∀ a, a k = eval S a e (fun _ => default) → Q a) → Chain S F (fun a => G a ∧ Q a)
-  | exit {F G : Asg U → Prop} {k : Nat} {lo hi : Term} {lt ge eq add minus rem one zero : Op} :
+  | exit {F G : Asg U → Prop} {free : Prop} {k : Nat} {lo hi : Term} {lt ge eq add minus rem one zero : Op} :
       Chain S F G → Counts S lt ge eq add minus rem one zero → Free (· = k) lo → Free (· = k) hi →
+      (free → ∀ a, G a → Holds S a (.app lt [hi, .app add [hi, .app one []]])) →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
-      Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S a t)
+      Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero free k lo hi t → Holds S a t)
+  | exit_by {F G : Asg U → Prop} {k : Nat} {lo hi d : Term} {lt ge eq add minus rem zero : Op} :
+      Chain S F G → (∀ g h e, S.yes (S.op eq [g, h] e) ↔ g e = h e) →
+      Free (· = k) lo → Free (· = k) hi → Free (· = k) d →
+      (∀ a, G a → Holds S a (.app lt [lo, hi]) → ∃ x, Stops S lt ge add minus rem zero
+        (eval S a lo fun _ => default) (eval S a hi fun _ => default) (eval S a d fun _ => default) x) →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ ∀ t, LeavesBy lt ge eq add minus rem zero k lo hi d t → Holds S a t)
   | lent {F G : Asg U → Prop} {k v : Nat} {p t : Term} {sel eq all : Op} {I : U → Prop} :
       Chain S F G → Buffers S sel eq all I → Free (· = k) t →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
@@ -644,9 +818,13 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := some_sound S he hb hq a ha
       exact ⟨b, hG, hk⟩
-  | exit _ hS hlo hhi hb ih =>
+  | exit _ hS hlo hhi cap hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
-      obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi hb a ha
+      obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi cap hb a ha
+      exact ⟨b, hG, hk⟩
+  | exit_by _ hs hlo hhi hd room hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := exit_by_sound S hs hlo hhi hd room hb a ha
       exact ⟨b, hG, hk⟩
   | lent _ hS ht hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
@@ -919,6 +1097,108 @@ theorem number_sound (S : Sem U) {Kind : Nat → (U → Prop) → Prop} {p : U �
     (hk : Kind k p) (asks : ∀ a e, p (eval S a (.con k) e) → S.yes (eval S a z e)) :
     ∀ a e, Naming Kind a → S.yes (eval S a z e) :=
   fun a e ha => asks a e (by simpa only [eval] using ha _ _ hk)
+
+theorem deep_wider (S : Sem U) {sel : Op} {p q : U → Prop} (e : Env U) (h : ∀ x, p x → q x) :
+    ∀ d u, Deep S sel p e d u → Deep S sel q e d u
+  | 0, _, hu => h _ hu
+  | d + 1, _, hu => fun g i hg => deep_wider S e h d _ (hu g i hg)
+
+/-- `ends` in Spans.pia: each number d deep in t is in the range that is worked
+out for it, such as 0 to 100. That of a name is by its type, as in `OfKind`, of one
+of two both of theirs are in, and of an operator what it gives of any numbers in the
+ranges of its operands (`Gives`), or for a less b, which is a and the negation
+of b joined, `Takes`. -/
+inductive Spanned (S : Sem U) (sel sto all ite plus minus : Op) {R : Type} (In : R → U → Prop)
+    (Kind : Nat → Nat → (U → Prop) → Prop) (Gives : Op → R → R → R → Prop) (Takes : R → R → R → Prop) :
+    Nat → Term → R → Prop where
+  | name {d k r} : Kind d k (In r) → Spanned S sel sto all ite plus minus In Kind Gives Takes d (.con k) r
+  | value {t r} : (∀ a e, In r (eval S a t e)) → Spanned S sel sto all ite plus minus In Kind Gives Takes 0 t r
+  | wider {d t r q} : Spanned S sel sto all ite plus minus In Kind Gives Takes d t r → (∀ x, In r x → In q x) →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d t q
+  | pick {d c x y r} : Spanned S sel sto all ite plus minus In Kind Gives Takes d x r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d y r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d (.app ite [c, x, y]) r
+  | part {d x i r} : Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) x r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d (.app sel [x, i]) r
+  | put {d x i v r} : Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) x r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d v r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) (.app sto [x, i, v]) r
+  | same {d v r} : Spanned S sel sto all ite plus minus In Kind Gives Takes d v r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) (.app all [v]) r
+  | two {f x y i j r} : Spanned S sel sto all ite plus minus In Kind Gives Takes 0 x i →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 y j → Gives f i j r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 (.app f [x, y]) r
+  | less {x y i j r} : Spanned S sel sto all ite plus minus In Kind Gives Takes 0 x i →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 y j → Takes i j r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 (.app plus [x, .app minus [y]]) r
+
+/-- `spanned` in Spans.pia: what a row asks of such a number is so, if it is so of
+each in the range, whatever variables the number reads and on any path. This too
+is a `typed` of `Owed`. What the operators give is in Spans.lean. -/
+theorem spans_sound (S : Sem U) {sel sto all ite plus minus : Op} {R : Type} {In : R → U → Prop}
+    {Kind : Nat → Nat → (U → Prop) → Prop} {Gives : Op → R → R → R → Prop} {Takes : R → R → R → Prop}
+    (choose : ∀ c g h e, S.op ite [c, g, h] e = g e ∨ S.op ite [c, g, h] e = h e)
+    (stored : ∀ x i v g h e, g e = S.op sto [x, i, v] e → S.op sel [g, h] e = v e ∨ S.op sel [g, h] e = S.op sel [x, h] e)
+    (spread : ∀ v g h e, g e = S.op all [v] e → S.op sel [g, h] e = v e)
+    (gives : ∀ f g h i j r e, Gives f i j r → In i (g e) → In j (h e) → In r (S.op f [g, h] e))
+    (takes : ∀ g h i j r e, Takes i j r → In i (g e) → In j (h e) → In r (S.op plus [g, S.op minus [h]] e))
+    {t z : Term} {r : R} (hk : Spanned S sel sto all ite plus minus In Kind Gives Takes 0 t r)
+    (asks : ∀ a e, In r (eval S a t e) → S.yes (eval S a z e)) :
+    ∀ a e, Holding S sel Kind a → S.yes (eval S a z e) := by
+  intro a e ha
+  have any : ∀ d t r, Spanned S sel sto all ite plus minus In Kind Gives Takes d t r → Deep S sel (In r) e d (eval S a t e) := by
+    intro d t r hk
+    induction hk with
+    | name hn => simpa only [eval] using ha _ _ _ hn e
+    | value hv => exact hv a e
+    | wider _ hq hx => exact deep_wider S e hq _ _ hx
+    | @pick d c x y r _ _ hx hy =>
+        simp only [eval, evals]
+        rcases choose (eval S a c) (eval S a x) (eval S a y) e with he | he
+        · rw [he]; exact hx
+        · rw [he]; exact hy
+    | part _ hx => simp only [eval, evals]; exact hx _ _ rfl
+    | @put d x i v r _ _ hx hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rcases stored _ _ _ g h e hg with he | he
+        · rw [he]; exact hv
+        · rw [he]; exact hx _ _ rfl
+    | same _ hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rw [spread _ g h e hg]; exact hv
+    | two _ _ hg hx hy => simp only [eval, evals]; exact gives _ _ _ _ _ _ e hg hx hy
+    | less _ _ hg hx hy => simp only [eval, evals]; exact takes _ _ _ _ _ e hg hx hy
+  exact asks a e (any _ _ _ hk)
+
+/-- `fits_in` in Fitted.pia: a name may be taken to have the range of the type that
+the code makes of the loop's variable. `own` are the names of one loop, k that
+of its variable and h that of whether a round is run. In each round k is in the
+range, which is what the goal claims that it fits. That goal assumes no fact that
+rests on this, by `later`. Whatever the other names are, those of the loop can be
+what they are in a round, or no round is run, h says so, and k is any number in
+the range. Either way k is in it. -/
+theorem fitted_sound {U : Type} {p : U → Prop} {own : Nat → Prop} {Round : Asg U → Prop} {k h : Nat} (no u : U)
+    (hk : own k) (hh : own h) (apart : k ≠ h) (fits : ∀ b, Round b → p (b k)) (some : p u) (a : Asg U) :
+    ∃ b : Asg U, (∀ n, ¬ own n → b n = a n) ∧ p (b k) ∧ (Round b ∨ b h = no) := by
+  by_cases hr : ∃ b : Asg U, (∀ n, ¬ own n → b n = a n) ∧ Round b
+  · obtain ⟨b, hb, hround⟩ := hr
+    exact ⟨b, hb, fits b hround, Or.inl hround⟩
+  · refine ⟨fun n => if n = k then u else if n = h then no else a n, ?_, ?_, Or.inr ?_⟩
+    · intro n hn
+      have h1 : n ≠ k := fun e => hn (e ▸ hk)
+      have h2 : n ≠ h := fun e => hn (e ▸ hh)
+      simp [h1, h2]
+    · simpa using some
+    · simp [Ne.symm apart]
+
+/-- It needs the range to have a number in it (`has_any`): where a loop runs no
+round each goal in it is so, one that says that the variable fits in a type of no
+number too. -/
+theorem fitted_needed :
+    ∃ (p : Nat → Prop) (Round : Asg Nat → Prop), (∀ b, Round b → p (b 0)) ∧ ¬ ∃ b : Asg Nat, p (b 0) :=
+  ⟨fun _ => False, fun _ => False, fun _ hb => hb, fun ⟨_, hb⟩ => hb⟩
 
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
 variable, or a bound that those facts and the conditions `qs`, which read no
@@ -1672,6 +1952,48 @@ theorem looser_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq
   refine (holds_on S m p _).2 fun hp => ?_
   exact follows_eval S weaker m hm hf _ ((holds_on S m x.says _).1 hx hp)
 
+/-- `guarded` (tools/pia-check/Loops.pia): t is u but that a side of a
+comparison, one of `cmp`, may be what a choice of u is where a condition holds
+that the goal's facts say does: piac asks in a goal whether a shift is in range,
+and not in the invariant, where the rest of the invariant says that it is. -/
+inductive Eased (pick : Op) (sure : Term → Prop) : Term → Term → Prop
+  | same (t) : Eased pick sure t t
+  | out {d t z} : sure d → Eased pick sure t (.app pick [d, t, z])
+  | less {d c t z} : sure d → Eased pick sure (.app pick [c, t, z]) (.app pick [.app .both [d, c], t, z])
+
+inductive Guarded (cmp : Op → Prop) (pick : Op) (sure : Term → Prop) : Term → Term → Prop
+  | same (t) : Guarded cmp pick sure t t
+  | both {p q p' q'} : Guarded cmp pick sure p p' → Guarded cmp pick sure q q' →
+      Guarded cmp pick sure (.app .both [p, q]) (.app .both [p', q'])
+  | sides {f p q p' q'} : cmp f → Eased pick sure p p' → Eased pick sure q q' →
+      Guarded cmp pick sure (.app f [p, q]) (.app f [p', q'])
+
+/-- So a goal that claims u of what an iteration leaves, t, gives t of it, which is
+what `loop_sound` asks for. -/
+theorem guarded_sound (S : Sem U) {cmp : Op → Prop} {pick : Op} {sure : Term → Prop}
+    (yes : ∀ c x y e, S.yes (c e) → S.op pick [c, x, y] e = x e)
+    (cond : ∀ c d x y e, (S.yes (c e) ↔ S.yes (d e)) → S.op pick [c, x, y] e = S.op pick [d, x, y] e)
+    (here : ∀ f, cmp f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    {m : Asg U} (hs : ∀ d, sure d → ∀ e, S.yes (eval S m d e)) {t u : Term} (h : Guarded cmp pick sure t u) :
+    Holds S m u → Holds S m t := by
+  have side : ∀ {t u}, Eased pick sure t u → ∀ e, eval S m t e = eval S m u e := by
+    intro t u h e
+    cases h with
+    | same => rfl
+    | out hd => simp only [eval, evals]; exact (yes _ _ _ e (hs _ hd e)).symm
+    | less hd =>
+        simp only [eval, evals]
+        exact cond _ _ _ _ e ⟨fun h => (S.both _ _ e).2 ⟨hs _ hd e, h⟩, fun h => ((S.both _ _ e).1 h).2⟩
+  induction h with
+  | same => exact id
+  | both _ _ ih ih' =>
+      simp only [Holds, eval, evals, S.both]
+      exact fun h => ⟨ih h.1, ih' h.2⟩
+  | @sides f p q p' q' hf hp hq =>
+      simp only [Holds, eval, evals]
+      rw [here f hf [eval S m p, eval S m q] [eval S m p', eval S m q'] _ (by simp [side hp, side hq])]
+      exact id
+
 /-! ### What is at most what -/
 
 /-- `on_way`: what the conditions `so`, which hold, and `no`, which do not,
@@ -2309,6 +2631,77 @@ theorem unsaid_needed : ∃ (L : Loop) (x : Inv) (k : Nat) (e : Term), L.Fits �
   · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
   · simp [zero, eval, evals, num]
   · simp [Holds, Inv.fact, on, some_, eval, evals, num]
+
+/-- The goals of an invariant for a loop that leaves the constant as it is say
+nothing of a loop that makes it 0: the values that a constant starts as and that
+a round leaves have to be those of what it stands for. -/
+theorem turned_needed : ∃ (L L' : Loop) (x : Inv), L.Fits ∧ L'.Fits ∧
+    (∀ c, L.changes c ↔ L'.changes c) ∧
+    (∀ a, Holds num a (put L.first x.says)) ∧
+    (∀ m, Holds num m x.fact → Holds num m (put L.next x.says)) ∧
+    ∃ a b, Reached num L' (fun _ => False) (fun _ => True) a b ∧ ¬ Holds num b x.fact := by
+  refine ⟨from_one (.con 0), from_one (zero (.app .tru [])),
+    ⟨.app .tru [], some_ (.con 0), .app .tru []⟩, ?_, ?_, fun _ => Iff.rfl, ?_, ?_,
+    fun _ => 0, _, .round .start ⟨fun _ _ => rfl, trivial⟩, ?_⟩
+  · constructor <;> intro c <;> by_cases h : c = 0 <;> simp [from_one, h, Closed, Closeds]
+  · constructor <;> intro c <;> by_cases h : c = 0 <;>
+      simp [from_one, h, zero, Closed, Closeds]
+  · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
+  · intro m h
+    simpa [Holds, Inv.fact, on, from_one, some_, put, puts, eval, evals, num] using h
+  · simp [Holds, Inv.fact, on, from_one, some_, zero, at_, eval, evals, num]
+
+/-- A `for` loop from lo to hi, one step at a time, leaves its variable at hi, or
+at lo where it does not run, and what starts at lo and goes up by one each round
+is that too: so an invariant of it and of what else the loop carries holds of
+what the two facts say the variable is after it. -/
+theorem counted_sound {W : Type} (lo hi : Int) (I : W → Int → Prop) (v : Nat → W)
+    (first : I (v 0) lo)
+    (next : ∀ m : Nat, lo + m < hi → I (v m) (lo + m) → I (v (m + 1)) (lo + m + 1)) :
+    ∃ k, (¬ lo < hi → k = lo) ∧ (lo < hi → k = hi) ∧ I (v (hi - lo).toNat) k := by
+  have all : ∀ m : Nat, m ≤ (hi - lo).toNat → I (v m) (lo + m) := by
+    intro m
+    induction m with
+    | zero => intro _; simpa using first
+    | succ m ih =>
+      intro hm
+      have := next m (by omega) (ih (by omega))
+      simpa [Int.add_assoc] using this
+  exact ⟨lo + (hi - lo).toNat, by omega, by omega, all _ (Nat.le_refl _)⟩
+
+/-- So it does by steps of d: it leaves its variable at the first number no less
+than hi that is a whole number of steps from lo. -/
+theorem counted_by_sound {W : Type} (lo hi d : Int) (hd : 0 < d) (I : W → Int → Prop) (v : Nat → W)
+    (first : I (v 0) lo)
+    (next : ∀ m : Nat, lo + d * m < hi → I (v m) (lo + d * m) → I (v (m + 1)) (lo + d * m + d)) :
+    ∃ k m, (¬ lo < hi → k = lo) ∧ (lo < hi → hi ≤ k ∧ k - hi < d ∧ (k - lo).tmod d = 0) ∧ I (v m) k := by
+  by_cases h : lo < hi
+  · let n : Nat := ((hi - lo + d - 1) / d).toNat
+    have h0 : 0 ≤ (hi - lo + d - 1) / d := Int.ediv_nonneg (by omega) (by omega)
+    have hn : (n : Int) = (hi - lo + d - 1) / d := Int.toNat_of_nonneg h0
+    have e1 : d * n ≤ hi - lo + d - 1 := by rw [hn]; exact Int.mul_ediv_self_le (by omega)
+    have e2 : hi - lo + d - 1 < d * n + d := by rw [hn]; exact Int.lt_mul_ediv_self_add hd
+    have all : ∀ m : Nat, m ≤ n → I (v m) (lo + d * m) := by
+      intro m
+      induction m with
+      | zero => intro _; simpa using first
+      | succ m ih =>
+        intro hm
+        have hle : d * ((m : Int) + 1) ≤ d * n := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+        rw [Int.mul_add, Int.mul_one] at hle
+        have := next m (by omega) (ih (by omega))
+        simpa [Int.mul_add, Int.add_assoc] using this
+    refine ⟨lo + d * n, n, fun g => absurd h g, fun _ => ⟨by omega, by omega, ?_⟩, all n (Nat.le_refl _)⟩
+    have : lo + d * n - lo = d * n := by omega
+    rw [this]; exact Int.mul_tmod_right _ _
+  · exact ⟨lo, 0, fun _ => rfl, fun g => absurd g h, first⟩
+
+/-- An invariant that is proved of a name that stays as it is says nothing of
+what the loop leaves its variable at, though no goal reads that name for
+anything: here that 5 is at most it, where the loop ends at 1. -/
+theorem counted_needed : ∃ (lo hi : Int) (I : Int → Prop) (a : Int),
+    I a ∧ lo < hi ∧ ¬ I hi :=
+  ⟨0, 1, fun k => 5 ≤ k, 1000, by decide, by decide, by decide⟩
 
 /-- A constant that the iteration made, taken for one that the loop leaves as
 it is: the test was not so of what it was there, and is of what it is. -/

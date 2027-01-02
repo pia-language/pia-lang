@@ -225,7 +225,8 @@ struct Options {
   std::map<std::string, LeanProof> leanProofs;
   // `--check-vacuity` (ADR 0036, step 7): solve each goal proved with a
   // trusted axiom or an `assume` again, without its negation, and fail it
-  // if its hypotheses alone are unsatisfiable.
+  // if its hypotheses alone are unsatisfiable; and fail each extern whose
+  // contract nothing can meet (#2531).
   bool checkVacuity = false;
   // Probe each match arm and error handler for whether it can run, and mark
   // those that cannot for codegen to drop (#685). Set when compiling.
@@ -238,6 +239,9 @@ struct Options {
   // only if its unsat core names a trusted item or a trusted goal.
   // Set when compiling, and for --trust-report.
   bool narrowTrust = false;
+  // With `narrowTrust`: every trusted goal, not only those that a fact the
+  // optimiser may use rests on, for `--trust-report --why` (#2531).
+  bool narrowAll = false;
   // Solve each proof over theory axioms again, tracked, to report which
   // axioms it used (ADR 0036): for --verify-stats, --trust-report,
   // --check-vacuity and the proof cache, which keeps each core. That
@@ -428,6 +432,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
 // counts if that goal is trusted.
 void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
                    const std::set<std::string> &trustedFunctions = {});
+
+// What each proved outcome rests on that nothing proves, as classifyTrust
+// names it, with each function of this module followed to what its own proofs
+// rest on: so "the contract of the extern 'level'", never "the contract of
+// 'f'" for an `f` that calls it. An outcome with none is fully proved.
+std::vector<std::set<std::string>>
+trustSources(mlir::ModuleOp module, const std::vector<Outcome> &outcomes);
 
 // The trusted items that the contract of `function` rests on, as
 // classifyTrust names them: its own when it is an extern or its interface

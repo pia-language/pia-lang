@@ -1,0 +1,33 @@
+(* What a function promises of a buffer of slices that it took one out of: the
+   slice has what it had, whatever else was stored since, and a slot that it was
+   moved out of has it until another is put there. *)
+let heap = type { lo : u64; xs : [u8] } @linear
+
+let maybe = type | None | Some of heap
+
+let spec sound (a : u64) (b : [u8]) : bool = a <= 9 && len b < 100
+
+let pool : mutable maybe
+  invariant (match pool with | None -> true | Some h -> sound h.lo h.xs)
+= None
+
+let calm () : unit
+= match pool with | None -> pool <- None | Some g -> pool <- Some g
+
+let peek (x : u64) : u64 = calm (); x
+
+let spec first (b : [u8]) : bool = len b > 0 && b.[0] = 7
+
+let back (c : bool) (t : inout mutable [u8; 1]) (a : inout mutable [[u8]; 2]) : unit
+  requires first a.[0]
+  ensures first a.[0]
+= let v = a.[0] in
+  a.[0] <- a.[1];
+  if c then t.[0] <- 1 else ();
+  t.[0] <- 2;
+  if c then a.[0] <- v else (t.[0] <- 3; a.[0] <- v)
+
+let call (c : bool) (t : inout mutable [u8; 1]) (a : inout mutable [[u8]; 2]) : unit
+  requires first a.[0]
+  ensures first a.[0]
+= back c t a

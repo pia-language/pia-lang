@@ -27,7 +27,7 @@ let twice (x : u8) : u8
 // CHECK: assumes.pia:16:3: trusted: the 'assume' in 'unused'
 // CHECK-NEXT: used by no proved goal
 // CHECK: 2 trusted items
-// CHECK: 2 of 5 proved goals rest on a trusted axiom or 'assume'; the other 3 are fully proved
+// CHECK: 2 of 5 proved goals rest on a trusted item; the other 3 are fully proved
 *)
 
 (* Finding those cores solves each goal again, tracked, and `--verify-stats`

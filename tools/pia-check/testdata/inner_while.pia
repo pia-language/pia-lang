@@ -1,0 +1,25 @@
+(* A `while` inside a `for`: what its count is after it has a range, and no goal reads
+   that count. *)
+
+let insertion (xs : inout mutable [u16]) : unit
+= for i in 1 .. len xs do
+    let j : mutable usize = i in
+    while j > 0 && xs.[j - 1] > xs.[j]
+      invariant j <= i
+      decreases j
+    do
+      let t = xs.[j] in
+      xs.[j] <- xs.[j - 1];
+      xs.[j - 1] <- t;
+      j <- j - 1
+    done
+  done
+
+let last (n : usize) : usize
+= let s : mutable usize = 0 in
+  for i in 1 .. n do
+    let j : mutable usize = i in
+    while j > 3 decreases j do j <- j - 1 done;
+    s <- j
+  done;
+  s

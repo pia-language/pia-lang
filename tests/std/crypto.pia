@@ -19,11 +19,11 @@
 
 (*
 // MSG-NOT: failed
-// MSG: 22 proved, 0 failed, 0 skipped
+// MSG: 25 proved, 0 failed, 0 skipped
 // S256-NOT: failed
-// S256: 206 proved, 0 failed, 0 skipped
+// S256: 215 proved, 0 failed, 0 skipped
 // S512-NOT: failed
-// S512: 398 proved, 0 failed, 0 skipped
+// S512: 409 proved, 0 failed, 0 skipped
 // KECCAK-NOT: failed
 // KECCAK: 802 proved, 0 failed, 0 skipped
 *)

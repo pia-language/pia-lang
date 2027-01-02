@@ -1104,6 +1104,10 @@ private:
                  bool spec);
   bool keepsFacts(Location l, Value v, Type t, llvm::StringRef where, Keep how);
   bool keepsZeros(Location l, Type t);
+
+  bool zeroCalls(Type t);
+
+  void keepsZeroCalls(Location l, Type t);
   bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
   bool quantifyRecursive(Type t);
   bool fieldRefined(RecordType rec, unsigned i,
@@ -2758,6 +2762,8 @@ private:
 
   void noteMoveOutOwner(const Node &n, Value buf, Value idx, Value v,
                         Type elem);
+  void trustView(Location l, Value buf, Value v, Type elem,
+                 mlir::Operation *store);
 
   void noteMoveOut(const Node &n, Value buf, Value idx, Value v, Type elem);
 
@@ -2879,14 +2885,13 @@ private:
   // just made is full or that a gathered argument is the iteration's own:
   // a fact of the compiler, not a trusted `assume` of the program's (ADR
   // 0023), so the verifier does not count it as a premise (ADR 0098).
-  void derivedAssume(Location l, Value p) {
-    create<contract::AssumeOp>(l, p)->setAttr("pia.derived", b_.getUnitAttr());
+  mlir::Operation *derivedAssume(Location l, Value p) {
+    mlir::Operation *op = create<contract::AssumeOp>(l, p);
+    op->setAttr("pia.derived", b_.getUnitAttr());
+    return op;
   }
 
-  bool boxFull(const Node &at, Value v, Type t, bool assume,
-               const std::string &claim);
-
-  R stored(const Node &at, R r);
+  bool boxFull(const Node &at, Value v, Type t, const std::string &claim);
 
   bool fullForGeneric(const Node &arg, const TV &v, const sema::FuncSig &sig,
                       size_t i);
@@ -4438,6 +4443,9 @@ private:
   // of a writable buffer, with the store that empties the one left behind,
   // or copied out of one that cannot be written (ADR 0048, section 6).
   std::map<const Node *, mlir::Operation *> movedOut_;
+  // What is assumed of an element moved out of an `unsafe view`, by the store
+  // that marks the move: a read that turns out to be a borrow assumes nothing.
+  llvm::DenseMap<mlir::Operation *, mlir::Operation *> viewFacts_;
   // The buffer each element in `movedOut_` was read from, which it is lent
   // from if the read turns out to be a borrow.
   std::map<const Node *, BindingPtr> elementRoots_;

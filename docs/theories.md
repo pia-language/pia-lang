@@ -285,7 +285,7 @@ ideal.pia:42:1: trusting the theory 'Ideal'
 ideal.pia:37:3: trusted: the axiom 'Ideal.independent', since the theory 'Ideal' has no model
   used by: ideal.pia:46:3
 1 trusted item
-1 of 27 proved goals rest on a trusted axiom; the other 26 are fully proved
+1 of 27 proved goals rest on a trusted item; the other 26 are fully proved
 ...
 27 proved, 0 failed, 0 skipped
 ```

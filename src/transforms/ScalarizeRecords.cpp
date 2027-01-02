@@ -1271,7 +1271,8 @@ void nameCarriedFields(mlir::Block &block) {
 // group are erased. When the first copy, which carries the goal, is among
 // them, the first copy still in use carries it instead. A group with no
 // copy in use keeps its first, as a load of a scalar nobody reads keeps
-// its goal.
+// its goal. Later groups go first: what reads a row may be a field's copy that
+// goes itself (#2510).
 static void pruneFieldCopies(mlir::ModuleOp module) {
   auto shared = [](mlir::Operation *op) {
     return op->hasAttr(PiaDialect::getBoundsSharedAttrName());
@@ -1293,7 +1294,7 @@ static void pruneFieldCopies(mlir::ModuleOp module) {
       group.push_back(next);
     if (group.size() > 1) groups.push_back(std::move(group));
   });
-  for (auto &group : groups) {
+  for (auto &group : llvm::reverse(groups)) {
     mlir::Operation *carrier = nullptr;
     for (mlir::Operation *op : group)
       if (!op->use_empty()) {

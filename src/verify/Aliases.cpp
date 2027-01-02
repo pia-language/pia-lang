@@ -468,6 +468,44 @@ bool Encoder::asksWhere(mlir::func::FuncOp f) {
       .wasInterrupted();
 }
 
+// The buffers that one whose address `f` asks for may be a part of, and what
+// `f` returns. A call says where an argument starts only for a parameter among
+// them: a module's state that is passed along would get an address that nothing
+// reads.
+llvm::DenseSet<Value> Encoder::placesAsked(mlir::func::FuncOp f) {
+  llvm::DenseSet<Value> seen;
+  llvm::SmallVector<Value> todo;
+  const auto follow = [&](mlir::ValueRange from) {
+    for (Value v : from)
+      if (mlir::isa<SliceType, ArrayType>(v.getType()) && seen.insert(v).second)
+        todo.push_back(v);
+  };
+  f.walk([&](AddressOp a) {
+    if (a->hasAttr("pia.bytes"))
+      follow(a->getOperands());
+  });
+  while (!todo.empty()) {
+    Value v = todo.pop_back_val();
+    mlir::Operation *by = v.getDefiningOp();
+    // What a region's argument is comes from the operation around it.
+    if (!by && v.getParentRegion() != &f.getBody())
+      by = v.getParentRegion()->getParentOp();
+    // A slice kept in a buffer starts where it did, wherever that buffer is,
+    // and what a call gives is a buffer of its own here (startOf).
+    if (!by || mlir::isa<LoadOp, mlir::func::CallOp>(by))
+      continue;
+    follow(by->getOperands());
+    for (mlir::Region &in : by->getRegions())
+      for (mlir::Block &block : in)
+        follow(block.back().getOperands());
+  }
+  // A parameter returned as it is starts where the argument does.
+  f.walk([&](mlir::func::ReturnOp r) {
+    seen.insert(r.operand_begin(), r.operand_end());
+  });
+  return seen;
+}
+
 // The address of a buffer's first element. One of a callee is where the call's
 // own is (Demand::place), and an unknown number, new each time, where the call
 // does not say.
@@ -497,9 +535,13 @@ Value Encoder::startOf(Value buffer, llvm::DenseMap<Value, Value> &views) {
     mlir::Region *in = root.getParentRegion();
     auto f = in->getParentOfType<mlir::func::FuncOp>();
     start = f == fn_ ? alignOf(root) : declare(bvType(), "", false);
-    // An address is a `usize`, which its remainders rest on.
-    if (f == fn_ && quantifierDepth_ == 0 && placed_.insert(root).second)
-      assertTerm(inRange(start, indexRange()));
+    // An address is a `usize`, which its remainders rest on. That is no promise
+    // of a call that asks where an argument starts.
+    if (f == fn_ && quantifierDepth_ == 0 && placed_.insert(root).second) {
+      Operation *range = assertTerm(inRange(start, indexRange()));
+      if (mlir::isa_and_nonnull<mlir::func::CallOp>(step_))
+        steps_.erase(range);
+    }
   }
   if (buffer == root)
     return start;

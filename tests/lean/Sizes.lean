@@ -159,6 +159,42 @@ theorem total {w : Nat} {x y : BitVec w} {h k : Nat} (hw : 68 ≤ w) (hx : Fits 
   refine ⟨?_, by omega⟩
   rw [BitVec.msb_eq_decide, ht]; simp; omega
 
+/-- A number that is no less than 0 and has no more than n bits. -/
+def Within {w : Nat} (x : BitVec w) (n : Nat) : Prop := n < w ∧ x.toNat < 2 ^ n
+
+/-- Such a number is no less than 0. -/
+theorem within_low {w n : Nat} {x : BitVec w} (h : Within x n) : x.msb = false := by
+  have hp : 2 ^ n ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by omega) (by have := h.1; omega)
+  have := h.2
+  rw [BitVec.msb_eq_decide]; simp; omega
+
+theorem within_of {w h n : Nat} {x : BitVec w} (hx : Fits x h) (hh : h < 2 ^ n) (hn : n < w) : Within x n :=
+  ⟨hn, by rw [fits_iff] at hx; omega⟩
+
+/-- A product, whose factors have fewer bits between them than the sort. How great
+it is may have no number here, which has 66 bits, but it is no less than 0. -/
+theorem product {w a b : Nat} {x y : BitVec w} (hx : Within x a) (hy : Within y b) (h : a + b < w) :
+    Within (x * y) (a + b) := by
+  have hp : x.toNat * y.toNat < 2 ^ a * 2 ^ b := Nat.mul_lt_mul'' hx.2 hy.2
+  rw [← Nat.pow_add] at hp
+  have hq : 2 ^ (a + b) < 2 ^ w := Nat.pow_lt_pow_right (by omega) h
+  exact ⟨h, by rw [BitVec.toNat_mul, Nat.mod_eq_of_lt (by omega)]; exact hp⟩
+
+/-- A sum has one bit more than the longer of the two. -/
+theorem longer {w a b : Nat} {x y : BitVec w} (hx : Within x a) (hy : Within y b) (h : max a b + 1 < w) :
+    Within (x + y) (max a b + 1) := by
+  have ha : 2 ^ a ≤ 2 ^ max a b := Nat.pow_le_pow_right (by omega) (by omega)
+  have hb : 2 ^ b ≤ 2 ^ max a b := Nat.pow_le_pow_right (by omega) (by omega)
+  have hq : 2 ^ (max a b + 1) < 2 ^ w := Nat.pow_lt_pow_right (by omega) h
+  have h1 := hx.2; have h2 := hy.2
+  rw [Nat.pow_succ] at hq
+  refine ⟨h, ?_⟩
+  rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega), Nat.pow_succ]; omega
+
+/-- In fewer bits it may wrap. -/
+theorem room_for_product : ∃ x y : BitVec 68, Fits x (2 ^ 63) ∧ Fits y 16 ∧ (x * y).msb = true :=
+  ⟨BitVec.ofNat 68 (2 ^ 63), 16#68, by unfold Fits; decide, by unfold Fits; decide, by decide⟩
+
 theorem wide_needed : ∃ x y : BitVec 8, Fits x 100 ∧ Fits y 100 ∧ ¬ Fits (x + y) 200 :=
   ⟨100#8, 100#8, by unfold Fits; decide, by unfold Fits; decide, by unfold Fits; decide⟩
 

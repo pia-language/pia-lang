@@ -1,0 +1,111 @@
+(* What C returns may break the contract of the `extern` that declares it, so
+   a default build keeps the program's own checks of it (#2532, ADR 0098).
+   extern_ranges_test.c is linked with this file and breaks every promise
+   made here: each function below must still see it.
+
+   An `extern`'s contract is its `ensures` and the ranges in its type. It is
+   trusted, and so is what it gives to a caller that raises no goal of its
+   own, to a function it is passed to, to one that reads it back from module
+   state, and to a buffer that C filled.
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s
+// RUN: piac --emit=llvm --no-lint --optimise-from=trusted %s | FileCheck %s --check-prefix=TRUSTED
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s --check-prefix=REPORT
+*)
+module ExternRanges : Checks
+
+interface Checks @abi(c) = sig
+  let by_ensures : () -> bool
+  let by_type : () -> bool
+  let by_wrapper : () -> bool
+  let by_sum : () -> bool
+  let by_argument : () -> bool
+  let by_requires : () -> bool
+  let by_state : () -> bool
+  let by_out : () -> bool
+  let by_buffer : (xs : inout [int{0..1000}]) -> bool requires len xs >= 1
+  let by_proof : (x : int{0..1000}) -> bool
+end
+
+let level () : i32
+  ensures result <= 1000
+= extern "c_level"
+
+let sensor () : int{0..1000}
+  ensures true
+= extern "c_sensor"
+
+let read_to (x : out mutable int{0..1000}) : unit
+  ensures true
+= extern "c_read_to"
+
+let fill (xs : inout [int{0..1000}]) : unit
+  ensures true
+= extern "c_fill"
+
+let by_ensures () : bool = level () > 1000
+
+let by_type () : bool = sensor () > 1000
+
+(* `again` raises no goal: what it returns is as good as what C did. *)
+let again () : int{0..1000} = sensor ()
+let by_wrapper () : bool = again () > 1000
+
+(* Intervals prove the `+` from the type alone. *)
+let more () : i32 = sensor () + 1
+let by_sum () : bool = more () > 1001
+
+let same (x : int{0..1000}) : int{0..1000} = x
+let by_argument () : bool = same (sensor ()) > 1000
+
+(* `next`'s `+` is proved from its `requires`, which its call proves from
+   `level`'s contract. *)
+let next (x : i32) : i32
+  requires x <= 1000
+= x + 1
+let by_requires () : bool
+= let x = level () in
+  next x < x
+
+let last : mutable int{0..1000} = 0
+let save () : unit = last <- sensor ()
+let high () : bool = last > 1000
+let by_state () : bool
+= save ();
+  high ()
+
+let by_out () : bool
+= let x : mutable int{0..1000} = 0 in
+  read_to x;
+  x > 1000
+
+let by_buffer (xs : inout [int{0..1000}]) : bool
+= fill xs;
+  xs.[0] > 1000
+
+(* No value here came from C, so the range is a proved fact. *)
+let kept (x : int{0..1000}) : int{0..1000} = x
+let by_proof (x : int{0..1000}) : bool = kept x > 1000
+
+(*
+// CHECK-LABEL: define {{.*}} @by_ensures(
+// CHECK: call i32 @c_level()
+// CHECK: icmp
+// CHECK-LABEL: define {{.*}} @by_type(
+// CHECK: call i16 @c_sensor()
+// CHECK: icmp
+// CHECK-LABEL: define {{.*}} @by_proof(
+// CHECK: ret i1 false
+
+// TRUSTED-LABEL: define {{.*}} @by_ensures(
+// TRUSTED: ret i1 false
+
+// REPORT-DAG: trusted fact: 'range' in 'level' rests on the contract of the extern 'level'; not used without --optimise-from=trusted
+// REPORT-DAG: trusted fact: 'range' in 'sensor' rests on the contract of the extern 'sensor'; not used without --optimise-from=trusted
+// REPORT-DAG: trusted fact: 'range' in 'again' rests on the contract of the extern 'sensor'; not used
+// REPORT-DAG: trusted fact: 'nowrap' in 'more' rests on the contract of the extern 'sensor'; not used
+// REPORT-DAG: trusted fact: 'range' in 'same' rests on the contract of the extern 'sensor'; not used
+// REPORT-DAG: trusted fact: 'nowrap' in 'next' rests on the contract of the extern 'level'; not used
+// REPORT-DAG: trusted fact: 'load_range' in 'high' rests on {{.*}}the contract of the extern 'sensor'; not used
+// REPORT-DAG: trusted fact: 'load_range' in 'by_buffer' rests on the contract of the extern 'fill'; not used
+// REPORT-NOT: trusted fact: {{.*}} in 'kept'
+*)

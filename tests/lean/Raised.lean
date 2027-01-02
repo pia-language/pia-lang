@@ -65,6 +65,22 @@ theorem product_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
     exact Nat.lt_of_lt_of_le h1 (Nat.pow_le_pow_right (by decide) hs)
   exact ⟨by rw [BitVec.toInt_mul, hx.1, hy.1, kept h hw], h⟩
 
+/-- `pushed` in Forms.pia: a goal may read a product as that of the whole numbers where
+both factors are at most 2 ^ k from 0, and as the number the product is elsewhere. -/
+theorem near_right {w k : Nat} {x y : BitVec w} (room : 2 * k + 1 < w) (near : Prop) [Decidable near]
+    (small : near → x.toInt.natAbs ≤ 2 ^ k ∧ y.toInt.natAbs ≤ 2 ^ k) :
+    (if near then x.toInt * y.toInt else (x * y).toInt) = (x * y).toInt := by
+  by_cases h : near
+  · rw [if_pos h, BitVec.toInt_mul]
+    refine (kept (b := 2 * k + 1) ?_ room).symm
+    have h1 : x.toInt.natAbs * y.toInt.natAbs ≤ 2 ^ k * 2 ^ k := Nat.mul_le_mul (small h).1 (small h).2
+    have h2 : 2 ^ k * 2 ^ k = 2 ^ (2 * k) := by rw [← Nat.pow_add]; congr 1; omega
+    have h3 : 2 ^ (2 * k + 1) = 2 * 2 ^ (2 * k) := Nat.pow_succ'
+    have h4 : 0 < 2 ^ (2 * k) := Nat.two_pow_pos (2 * k)
+    rw [Int.natAbs_mul]
+    omega
+  · rw [if_neg h]
+
 /-- By 0 SMT-LIB has another quotient than Lean, and the code none at all. -/
 theorem quotient_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : y.toInt = n)
     (_h0 : n ≠ 0) (hs : a ≤ s) (hw : a < w) : Right (x.sdiv y) (m.tdiv n) s := by
@@ -77,6 +93,18 @@ theorem remainder_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
   have h : (m.tmod n).natAbs < 2 ^ a := by
     rw [Int.natAbs_tmod]; exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.2
   exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy], h⟩ hs
+
+/-- What is left is less than what it is divided by, unless that is 0, when the
+whole is left. -/
+theorem remainder_less {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (h0 : n ≠ 0) (hs : b ≤ s) : Right (x.srem y) (m.tmod n) s := by
+  have h : (m.tmod n).natAbs < 2 ^ b := by
+    rw [Int.natAbs_tmod]
+    exact Nat.lt_trans (Nat.mod_lt _ (Int.natAbs_pos.mpr h0)) hy.2
+  exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy.1], h⟩ hs
+
+/-- By 0 it is not: nothing of 1 is less than 0. -/
+theorem nonzero_needed : ¬ (((1 : Int).tmod 0).natAbs < 2 ^ 0) := by decide
 
 /-- A number's bits, sign and all, are those of its term, cut to s. -/
 theorem bits_right {w a s : Nat} {x : BitVec w} {m : Int} (hx : Right x m a) (ha : a < s) (hs : s ≤ w) :
@@ -193,8 +221,8 @@ theorem kept_in_right {w s : Nat} {t : BitVec w} {inside : Prop} [Decidable insi
     exact ⟨by rw [BitVec.toInt_ofInt, kept hn hs], hn⟩
 
 /-- What an operation gives may be of its type's size, which can be less than
-its operands' sizes say, where a goal of its own says that it is in its type.
-Its term is the same, so it still has to have room for them. -/
+its operands' sizes say, where a goal of its own says that it is in its type,
+a sum and a loop's variable made a number alike. Its term is the same, so it still has to have room for them. -/
 theorem in_type_right {w a b : Nat} {x : BitVec w} {m : Int} (hx : Right x m a)
     (hl : -2 ^ b < m) (hh : m < 2 ^ b) : Right x m b := by
   refine ⟨hx.1, ?_⟩
@@ -722,6 +750,21 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
+/-- `flows` in Written.pia: a slice `x` that an operation gives views parts of its
+operands, or memory that is new. Where no operand has a part in common with `v`,
+neither has `x`, and a write through it leaves `v`. -/
+theorem flows_right {M : Type} {part : Nat → M → Prop} {new : M → Prop} {v x : Nat} {operands : List Nat}
+    (comes : ∀ m, part x m → new m ∨ ∃ u ∈ operands, part u m) (unseen : ∀ m, new m → ¬ part v m)
+    (apart : ∀ u ∈ operands, ∀ m, part u m → ¬ part v m) : ∀ m, part x m → ¬ part v m := by
+  intro m hx
+  rcases comes m hx with h | ⟨u, hu, h⟩
+  · exact unseen m h
+  · exact apart u hu m h
+
+/-- `forgets` in Written.pia: an operation that does nothing when the program runs
+leaves every buffer, also one that the proof forgets there. -/
+theorem forgets_right {V : Type} {s t : Bufs V} {v : Nat} (idle : t = s) : t v = s v := by rw [idle]
+
 /-- `meets` in Written.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by
@@ -781,13 +824,82 @@ theorem row_before_needed : ∃ (held then_ : Nat → Nat → Nat → Nat) (t : 
     t 0 = held 1 0 ∧ t 0 ≠ then_ 1 0 :=
   ⟨fun _ _ _ => 0, fun _ _ _ => 1, fun _ _ => 0, rfl, fun h => by simpa using congrFun h 0⟩
 
-/-- `lodged` in Values.pia: a slice loaded from buffer `x` is as long as what the
+/-- `lodged` in Values.pia and `row_long` in Asked.pia: a slice loaded from buffer `x` is as long as what the
 buffer `slots` above `x`, that of the lengths, has at that index. A field of a
 buffer of records may have that said by another field `y`, as they are as long. -/
 theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat → Nat} (had : s (slots + y) = w)
     (alike : s (slots + x) i = s (slots + y) i) (at_place : j = i ∨ j = 0 + i) (load : len = s (slots + x) i) : len = w j := by
   have : j = i := by omega
   rw [load, alike, had, this]
+
+/-- `lies` in Written.pia: what starts at `lo` in a part that starts at `t` in a buffer
+has the buffer's elements from `t + lo` on. -/
+theorem lies_right {V : Type} {whole inner part : Nat → V} {t lo j : Nat} (outer : ∀ i, inner i = whole (t + i))
+    (cut : ∀ i, part i = inner (lo + i)) : part j = whole (t + lo + j) := by
+  rw [cut, outer, Nat.add_assoc]
+
+/-- `hits` there: a write at `j` of such a part is one at `t + j` of the buffer. -/
+theorem hits_right {V : Type} {whole part : Nat → V} {t i j : Nat} {x : V} (outer : ∀ i, part i = whole (t + i)) :
+    (if t + i = t + j then x else whole (t + i)) = if i = j then x else part i := by
+  rw [outer]
+  by_cases h : i = j
+  · rw [if_pos h, if_pos (by omega)]
+  · rw [if_neg h, if_neg (by omega)]
+
+/-- `laid` in Written.pia: a buffer of slices has one, `u`, stored at `i`, and keeps it
+there until `v` is read at `i`. So `v` is `u`, and has in any memory what `u` has. -/
+theorem laid_right {R V : Type} {before after later : Nat → R} {has : R → Nat → V} {u v : R} {i : Nat}
+    (store : ∀ j, after j = if j = i then u else before j) (kept : later i = after i) (load : v = later i) : has v = has u := by
+  rw [load, kept, store, if_pos rfl]
+
+/-- `drawn` in Promises.pia: the contract reads at `i` what the buffer has when the
+function returns, which is what the slice `u` has that was stored there last. -/
+theorem drawn_right {R V : Type} {before after last : Nat → R} {has : R → Nat → V} {u : R} {i : Nat}
+    (store : ∀ j, after j = if j = i then u else before j) (kept : last i = after i) : has (last i) = has u :=
+  laid_right store kept rfl
+
+/-- Where something else was stored there since, it is not. -/
+theorem drawn_needed : ∃ (before after last : Nat → Nat) (has : Nat → Nat → Nat),
+    (∀ j, after j = if j = 0 then 1 else before j) ∧ has (last 0) ≠ has 1 :=
+  ⟨fun _ => 0, fun j => if j = 0 then 1 else 0, fun _ => 0, fun r _ => r, fun _ => rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `forked` in Given.pia: each arm of an `if` leaves `w` there, so the `if` does. -/
+theorem forked_right {V : Type} {c : Prop} [Decidable c] {s t w : Nat → V} (h : s = w) (h' : t = w) : (if c then s else t) = w := by
+  rw [h, h', ite_self]
+
+/-- One arm is not enough. -/
+theorem forked_needed : ∃ (c : Bool) (s t w : Nat → Nat), s = w ∧ (if c then s else t) ≠ w :=
+  ⟨false, fun _ => 0, fun _ => 1, fun _ => 0, rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `bare` in Written.pia: a slice without elements has in every memory what it had
+in another, whatever was written. -/
+theorem bare_right {V : Type} {has has' : Nat → V} {n : Nat} (none : n = 0) : ∀ j, j < n → has' j = has j :=
+  fun j h => absurd h (by omega)
+
+/-- `outlasts` in Written.pia: what a buffer of rows has at `i` is what the row `v`
+there has. What leaves the buffer what it has leaves the row what it has. -/
+theorem outlasts_right {V : Type} {t u : Bufs V} {has has' : Nat → Nat → V} {v i : Nat}
+    (row : t v = has i) (row' : u v = has' i) (kept : has' = has) : u v = t v := by
+  rw [row', kept, row]
+
+/-- Where the buffer has another row at `i` after, `v` is no longer what it has there. -/
+theorem outlasts_needed : ∃ (t u : Bufs Nat) (has has' : Nat → Nat → Nat), t 0 = has 0 ∧ has' = has ∧ u 0 ≠ t 0 :=
+  ⟨fun _ _ => 0, fun _ _ => 1, fun _ _ => 0, fun _ _ => 0, rfl, rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `restores` in Written.pia: a store at `i` of the row that was loaded from there
+leaves every row what it had, if the buffer has kept what it had since. -/
+theorem restores_right {R V : Type} {loaded before after : Nat → R} {has : R → Nat → V} {x : R} {i : Nat}
+    (load : x = loaded i) (kept : before = loaded) (store : ∀ j, after j = if j = i then x else before j) (j : Nat) :
+    has (after j) = has (before j) := by
+  rw [store]
+  by_cases h : j = i
+  · rw [if_pos h, load, kept, h]
+  · rw [if_neg h]
+
+/-- A row that was loaded from another place is something else there. -/
+theorem restores_needed : ∃ (before after : Nat → Nat) (x : Nat),
+    x = before 1 ∧ (∀ j, after j = if j = 0 then x else before j) ∧ after 0 ≠ before 0 :=
+  ⟨fun j => j, fun j => if j = 0 then 1 else j, 1, rfl, fun _ => rfl, by decide⟩
 
 /-- The array that constant data's term is, or that of an array that a definition
 works out: the values listed, each put at its place in turn, over `b`. -/
@@ -1381,6 +1493,24 @@ theorem inlined_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat
       simp only [List.getElem_map]
       exact ih i (by simpa using h2)
   | call hr put _ ih => rw [rows _ _ hr]; exact put_sound ih put
+
+/-- `set_amid` in Inlined.pia: a call in the body of a quantifier whose variable
+is the constant b. The note is one term w, and it says what the call gives of each
+value z of the variable: what the call passes is read with b as z, and the row has
+terms of its parameters alone. So a claim of every z may have w for the call. -/
+theorem put_under {passed : Nat → Term → Prop} {r : Nat → Val} {b : Nat} {given : Val → Val} {s : Val → Nat → Val}
+    {x w : Term} (h : Puts passed x w) (row : ∀ z, given z = x.read (s z))
+    (same : ∀ z c t, passed c t → (t.read fun i => if i = b then z else r i) = s z c) (p : Val → Prop) :
+    (∀ z, p (w.read fun i => if i = b then z else r i)) ↔ ∀ z, p (given z) := by
+  have each : ∀ z, (w.read fun i => if i = b then z else r i) = given z :=
+    fun z => by rw [row z]; exact put_sound (same z) h
+  simp only [each]
+
+/-- `unbound`: a row with a variable of its own by that name would take the
+quantifier's for it, and say another thing of each z. -/
+theorem unbound_needed : ∃ (x : Term) (r : Nat → Val) (b : Nat) (z : Val),
+    (x.read fun i => if i = b then z else r i) ≠ x.read r :=
+  ⟨.const 0, fun _ => .num 0, 0, .num 1, by simp [Term.read]⟩
 
 /-- `either` in Returns.pia: a row of a function with a `requires` chooses between
 the term of its code and its name's. Each is what the function gives, so the row

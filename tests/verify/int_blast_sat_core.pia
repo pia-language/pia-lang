@@ -1,0 +1,28 @@
+(* A running sum kept in a `u32` beside an `int` spec function over a
+   buffer (#2537). The loop invariant's step goal converts machine
+   integers to `int`, so it goes to int-blasting, where Z3's SMT core
+   answered sat at once with a model that breaks the query, and the
+   bit-blaster after it gave up at the end of its budget. A sat whose model
+   does not hold is no counterexample, so piac int-blasts the goal again in
+   Z3's SAT core, which proves it in milliseconds.
+// RUN: piac --verify --verify-stats %s 2>&1 | FileCheck %s
+// CHECK-NOT: failed
+*)
+let spec sum (xs : [u8]) (n : usize) : int
+  requires n <= len xs
+  decreases n
+= if n = 0 then 0 else sum xs (n - 1) + xs.[n - 1]
+
+(* CHECK: int_blast_sat_core.pia:[[@LINE+7]]:{{[0-9]+}}: proved: the loop invariant holds after each iteration [smt]
+*)
+let total (xs : [u8]) : u32
+  requires len xs <= 1000
+  ensures result = sum xs (len xs)
+= let t : mutable u32 = 0 in
+  for i in 0 .. len xs
+    invariant t = sum xs i && t <= 255 * i
+  do t <- t + xs.[i] done;
+  t
+
+(* CHECK: 12 proved, 0 failed, 0 skipped
+*)

@@ -1,0 +1,19 @@
+(* Numbers worked out from a loop's variable that are 0 or more only because the
+   variable is no more than its type says: any index would not do. *)
+
+let thirds (n : int{0..100}) (y : int{0..100}) : bool
+= let b : mutable bool = false in
+  for x in 0 .. n do b <- (x * y) % 3 = 0 done;
+  b
+
+let back (n : int{0..100}) : int{0..50}
+= let k : mutable int{0..50} = 0 in
+  for x in 0 .. n do k <- (100 - x) / 2 done;
+  k
+
+let within (m : int{0..9}) (n : int{1..9}) : bool
+= let b : mutable bool = false in
+  for i in 0 .. m do
+    for j in 0 .. n do b <- (i * 9 + (8 - j)) % 7 = 0 done
+  done;
+  b

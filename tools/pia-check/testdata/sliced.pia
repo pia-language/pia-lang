@@ -1,0 +1,50 @@
+(* Reads and writes through slices that a function makes itself: an element of the
+   slice is the one so much further on in the buffer. In slices of slices, in a loop's
+   invariant, and for elements that are moved out. *)
+let lin = type { n : u32 } @linear
+
+let inner (bs : [u8]) (i : usize) : u8
+  requires len bs > 9 && i < 3 && bs.[i + 5] < 4
+= let s = bs.[2 ..] in
+  let t = s.[3 .. 7] in
+  t.[i] * 60
+
+let first (bs : [[u8]]) (i : usize) : u8
+  requires len bs > 3 && i < len bs - 2 && len bs.[i + 2] > 0
+= let s = bs.[2 ..] in
+  s.[i].[0]
+
+let written (bs : inout mutable [u8]) : u8
+  requires len bs > 9
+  ensures result = 8
+= bs.[3] <- 7;
+  let s : mutable = bs.[2 ..] in
+  s.[1] <- 8;
+  bs.[3]
+
+let most (bs : [u8]) (n : usize) : u32
+  requires len bs = n + 2 && n < 100 && (forall (j in 2 .. n + 2). bs.[j] < 9)
+  ensures result <= 8 * n
+= let s = bs.[2 ..] in
+  let r : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant r <= 8 * i
+  do r <- r + s.[i] done;
+  r
+
+let ones (bs : inout mutable [u8]) (n : usize) : unit
+  requires len bs = n + 2 && n < 100
+  ensures len bs = old (len bs)
+= let s : mutable = bs.[2 ..] in
+  for i in 0 .. n
+    invariant forall (j in 0 .. i). s.[j] = 1
+  do s.[i] <- 1 done
+
+let back (bs : inout mutable [lin]) (i : usize) : u32
+  requires len bs > 5 && i < 3 && moved bs.[i + 2] = false
+  ensures moved bs.[i + 2] = false && len bs = old (len bs)
+= let s : mutable = bs.[2 ..] in
+  let x = s.[i] in
+  let m = x.n in
+  s.[i] <- x;
+  m

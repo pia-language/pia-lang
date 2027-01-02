@@ -1,0 +1,24 @@
+(* `old` of a call, in a branch of an `if` in an `ensures`, where the sum with it
+   has a goal of its own: it is what the function called gives of what its
+   arguments were. They are fields, a buffer that is written and its length, an
+   index that is a parameter or a literal, and another buffer. *)
+let cell = type { n : u32; m : u32 }
+
+let spec num (o : cell) : u32 = if o.m > 0 then o.n else 0
+
+let spec nth (xs : [u32]) (i : usize) : u32 = if i < len xs then xs.[i] else 0
+
+let bump (h : inout mutable cell) : unit
+  requires num h < 100
+  ensures num h = (if h.m > 0 then old (num h) + 1 else 0)
+= if h.m > 0 then h.n <- h.n + 1 else ()
+
+let raise (xs : inout mutable [u32]) (c : bool) (i : usize) : unit
+  requires i < len xs && nth xs i < 9
+  ensures nth xs i = (if c then old (nth xs i) + 1 else old (nth xs i))
+= if c then xs.[i] <- xs.[i] + 1 else ()
+
+let add_to (xs : inout mutable [u32]) (ys : [u32]) (c : bool) : unit
+  requires len xs > 3 && len ys > 3 && nth xs 2 < 9 && nth ys 1 < 9
+  ensures xs.[2] = (if c then old (nth xs 2) + old (nth ys 1) else old (nth xs 2))
+= if c then xs.[2] <- xs.[2] + ys.[1] else ()

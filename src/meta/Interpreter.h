@@ -312,7 +312,7 @@ private:
   // listing.
   const syntax::Node *findTypeItem(const ValuePtr &t);
   // `range_of t`: the bounds of an integer type, as `[lo; hi]`.
-  ValuePtr rangeOf(const ValuePtr &t);
+  ValuePtr rangeOf(const ValuePtr &named);
   void tick(const syntax::Node &n);
   // A compile-time call of the ordinary function `fn` (ADR 0097).
   ValuePtr compiledCall(const syntax::Node &fn,

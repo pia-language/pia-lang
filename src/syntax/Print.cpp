@@ -53,6 +53,12 @@ bool bindsText(const Node &n) {
   }
 }
 
+// `{ at }`, which the parser reads as `{ at = at }`.
+bool namesField(const Node &f) {
+  const Node &to = *f.kids[0];
+  return to.kind == N::PVar && to.flags.empty() && to.text == f.text;
+}
+
 // Something with no spelling.
 struct Unprintable {
   std::string why;
@@ -691,8 +697,9 @@ private:
         if (p.flags == "tuple")
           out += patternAtom(sub);
         else
-          out += cat(f->text,
-                     sub.kind == N::None ? "" : cat(" = ", patternAtom(sub)));
+          out += cat(f->text, sub.kind == N::None || namesField(*f)
+                                  ? ""
+                                  : cat(" = ", patternAtom(sub)));
       }
       if (p.flags == "tuple")
         return cat("(", out, ")");

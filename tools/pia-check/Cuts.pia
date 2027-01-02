@@ -5,7 +5,8 @@
    says so of the terms: the goals after it have one constant for what the slice
    has and another for what xs has, and two facts tie them. Each element of the
    slice is the one of xs so many places on (`shared`), both as they are when
-   the call starts, or after it. And a call that may write no more of xs than
+   the call starts, or after it. So is what a buffer of slices has beside its
+   elements, how long each is. And a call that may write no more of xs than
    the slice leaves each element outside it as it was (`rest_kept`).
 
    Goals take such constants for what the buffers hold, so that some buffer has
@@ -30,7 +31,7 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, zero, is_known, is_zero, the_term, the_operand, does_have, the_top, is_of_two }
 import Pia.Check.Names.Names { less_by, is_less_by }
 import Pia.Check.Starts.Starts { sole, is_sole }
-import Pia.Check.Written.Written { days, day_of, the_day, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain, give_then }
+import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain, give_then }
 import Pia.Check.Values.Values { the_value }
 import Pia.Check.Given.Given { has_what, does_have_what, state_for, the_state_for, wants, the_wants }
 
@@ -53,6 +54,9 @@ interface Cuts = sig
   (** Fact x, of the operation o, says that q, which v has where o starts or
       after it, is so cut from what u has then. *)
   let spec shared : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
+  (** The same of what the days y are of: what v and u hold, or what they have
+      beside that. *)
+  let spec shared_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
   (** Nothing that operand a of the call o may write is a part of u but what is
       in v. *)
   let spec spared : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (u : u32) -> (v : u32) -> (a : u32) -> bool
@@ -62,9 +66,12 @@ interface Cuts = sig
   (** The operation o says that the slice v of u is not known any more, and
       term t that what u has after it is what it had, outside v. *)
   let spec rest_known : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
-  (** Operand a of the operation that fact x of function f is from is a slice,
-      and the fact says one of these of it. *)
-  let spec cut_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : usize) -> (a : u32) -> bool
+  (** Where the operation o passes its slices on: at a call, and for an `if` at
+      the end of its first or its second arm. *)
+  let spec passes_at : (c : core) -> (n : notes) -> (b : base) -> (o : usize) -> (second : bool) -> usize
+  (** Operand a, there, of the operation that fact x of function f is from is a
+      slice, and the fact says one of these of it. *)
+  let spec cut_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : usize) -> (a : u32) -> (second : bool) -> bool
   (** Has the constants in such facts of what a call was lent be what the buffer
       has before and after it, if their names are nobody's yet, as no goal need
       read them. *)
@@ -74,7 +81,7 @@ interface Cuts = sig
       function f. *)
   let mark_cuts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (good : inout mutable [u8]) -> unit
     ensures len good = old (len good)
-    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || (exists (a in 0 .. 64). cut_so c k l n f b x a)
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || (exists (a in 0 .. 64). cut_so c k l n f b x a false || cut_so c k l n f b x a true)
 end
 
 let spec cut (c : core) (k : code) (n : notes) (f : usize) (b : base) (p : usize) (v : u32) : bool @opaque
@@ -134,9 +141,8 @@ with copies
   is_of_two c l b t 45 r i && the_top c l b r = 23 && is_of_two c l b i 20 z e && is_of_two c l b e 27 x y && is_of_two c l b x 37 q r &&
   is_of_two c l b y 37 m j && (if lo = max u32 then j = r else is_of_two c l b j 42 lo r)
 
-let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
-= let y = day_of k f b in
-  let u = operand k p 0 in
+let spec shared_as (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= let u = operand k p 0 in
   let lo = term_at k b (operand k p 1) in
   let from = state_for c k n.since b o 0 in
   let to = state_for c k n.since b o (wants k o) in
@@ -144,11 +150,10 @@ let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
     copies c l b t z r q m lo && bounds c l b z r lo (term_at k b (operand k p 2)) false &&
     (has_what c k l n b y v from q 8 && has_what c k l n b y u from m 8 || has_what c k l n b y v to q 8 && has_what c k l n b y u to m 8)
 
-let is_shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
-  ensures result ==> shared c k l n f b o p v t
-with shared
-= let y = the_day k f b in
-  let u = the_operand k p 0 in
+let is_shared_as (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> shared_as c k l n b y o p v t
+with shared_as
+= let u = the_operand k p 0 in
   let lo = the_term k b (the_operand k p 1) in
   let e = take_apart l b t in
   if does_copy c l b t e.z e.r e.q e.m lo = false || does_bound c l b e.z e.r lo (the_term k b (the_operand k p 2)) false = false then false
@@ -157,6 +162,14 @@ with shared
     let to = the_state_for c k n.since b o (the_wants k o) in
     does_have_what c k l n b y v from e.q 8 && does_have_what c k l n b y u from e.m 8 ||
     does_have_what c k l n b y v to e.q 8 && does_have_what c k l n b y u to e.m 8)
+
+let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= shared_as c k l n b (day_of k f b) o p v t || shared_as c k l n b (slots_of k (day_of k f b)) o p v t
+
+let is_shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> shared c k l n f b o p v t
+with shared
+= if is_shared_as c k l n b (the_day k f b) o p v t then true else is_shared_as c k l n b (the_slots k (the_day k f b)) o p v t
 
 let spec spared (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (u : u32) (v : u32) (a : u32) : bool @opaque
 = let y = day_of k f b in
@@ -228,38 +241,154 @@ with rest_known
     does_bound c l b e.z e.r (the_term k b (the_operand k p 1)) (the_term k b (the_operand k p 2)) true &&
     does_have_what c k l n b y u (the_state_for c k n.since b o 2) e.q 8 && does_have_what c k l n b y u (the_state_for c k n.since b o 0) e.m 8)
 
-let spec cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) : bool @opaque
-= let o : usize = b.op + (get l.from x -| 1) in
+(* Where the fact of operation o says its slices are passed: at a call, and for an
+   `if` at the end of its first or its second arm, which gives them. *)
+let spec passes_at (c : core) (n : notes) (b : base) (o : usize) (second : bool) : usize @opaque
+= if means c.class c.oname o = 81 then b.op + ((if second then get n.two o else get n.one o) -| 1) else o
+
+let does_pass_at (c : core) (n : notes) (b : base) (o : usize) (second : bool) : usize
+  ensures result = passes_at c n b o second
+with passes_at
+= let ob : usize = b.op in
+  if meaning c.class c.oname o = 81 then ob + ((if second then row n.two o else row n.one o) -| 1) else o
+
+let spec cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) (second : bool) : bool @opaque
+= let i = get l.from x in
+  let ob : usize = b.op in
+  let at : usize = ob + (i -| 1) in
+  let o = passes_at c n b at second in
   let v = operand k o a in
   let p : usize = b.op + (get n.by (b.value + v) -| 1) in
-  start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && o < get c.fend f && a < wants k o && p < o && cut c k n f b p v &&
-  (shared c k l n f b o p v (get l.term x) || rest_kept c k l n f b o p v (get l.term x) ||
-   rest_known c k l n f b o p v (get l.term x))
+  start l.xend f <= x && x < get l.xend f && i <> 0 && at < get c.fend f && o < get c.fend f &&
+  (o = at || means c.class c.oname o = 82 && get c.parent o = i) && a < wants k o && p < o && cut c k n f b p v &&
+  (shared c k l n f b o p v (get l.term x) ||
+   o = at && (rest_kept c k l n f b o p v (get l.term x) || rest_known c k l n f b o p v (get l.term x)))
 
-let is_cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) : bool
-  ensures result ==> cut_so c k l n f b x a
+let is_cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) (second : bool) : bool
+  ensures result ==> cut_so c k l n f b x a second
 with cut_so
 = let ob : usize = b.op in
   let vb : usize = b.value in
   let i = row l.from x in
-  let o = ob + (i -| 1) in
-  let v = the_operand k o a in
-  let p = ob + (row n.by (vb + v) -| 1) in
-  from_row l.xend f <= x && x < row l.xend f && i <> 0 && o < row c.fend f && a < the_wants k o && p < o && is_cut c k n f b p v &&
-  (is_shared c k l n f b o p v (row l.term x) || is_rest_kept c k l n f b o p v (row l.term x) ||
-   is_rest_known c k l n f b o p v (row l.term x))
+  let at = ob + (i -| 1) in
+  if i = 0 || at >= row c.fend f then false
+  else (
+    let o = does_pass_at c n b at second in
+    if o >= row c.fend f then false
+    else (
+      let v = the_operand k o a in
+      let p = ob + (row n.by (vb + v) -| 1) in
+      from_row l.xend f <= x && x < row l.xend f &&
+      (o = at || meaning c.class c.oname o = 82 && row c.parent o = i) && a < the_wants k o && p < o && is_cut c k n f b p v &&
+      (is_shared c k l n f b o p v (row l.term x) ||
+       o = at && (is_rest_kept c k l n f b o p v (row l.term x) || is_rest_known c k l n f b o p v (row l.term x)))))
+
+(* Whether the array that the term w names is not noted yet, or is noted as what
+   the buffer v holds. *)
+let may_hold (l : logic) (b : base) (own : [u32]) (held : [u32]) (w : u32) (v : u32) (least : u64) : bool
+= let name : usize = row l.top (b.term + w) in
+  row own name < least || v < 0xffff_ffff && row held name = v + 1
+
+(* Whether every operand of the call o but v leaves the buffer u alone. *)
+let are_spared (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (u : u32) (v : u32) : bool
+= let w = the_wants k o in
+  let i : mutable u32 = 0 in
+  while i < w && is_spared c k n f b o u v i
+    invariant i <= w
+    decreases w - i
+  do i <- i + 1 done;
+  i >= w
+
+(* Notes what the slice that is operand a of the call o, and the buffer it is cut
+   from, have by the fact e, if that is of this slice. The slice of a buffer of
+   records is one per field, all with the same bounds: `taken` operands have
+   theirs already. Of the slice's own elements piac says so before the call, and
+   again after it has named what the call leaves in the buffer. Gives how many
+   operands have theirs now, or an error if the fact is not of this one. *)
+let give_cut (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (o : usize) (a : int{0..63}) (e : pieces) (taken : int{0..64}) : result int{0..64} unit
+  ensures len own = old (len own) && len held = old (len held)
+= let v = the_operand k o a in
+  let j = row by (from_row k.vend f + v) in
+  let p : usize = b.op + (j -| 1) in
+  if j = 0 || meaning c.class c.oname p <> 106 || does_have k p 3 = false then Err
+  else (
+    let y = the_day k f b in
+    let least = the_value b 0 in
+    let u = the_operand k p 0 in
+    let lo = the_term k b (the_operand k p 1) in
+    let hi = the_term k b (the_operand k p 2) in
+    let from = the_state_for c k since b o 0 in
+    let to = the_state_for c k since b o (the_wants k o) in
+    let on : u64 = to in
+    let beside = the_slots k y in
+    let name : usize = row l.top (b.term + e.m) in
+    let whose' = row own name in
+    let after = from <> to && whose' = y.dawn +| 2 * on in
+    let u' : u64 = u in
+    if whose' >= least && row held name = u' +| beside.slots +| 1 then (
+      \ How long the slices are that the buffer holds.
+      if does_bound c l b e.z e.r lo hi false = false || row own (row l.top (b.term + e.q)) >= least then Err
+      else (
+        give_then c k l b beside by one two since own held still v (if after then to else from) e.q least;
+        Ok taken))
+    else if may_hold l b own held e.m u least = false then Err
+    else if does_bound c l b e.z e.r lo hi true then (
+      let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+      \ Where the call is given the buffer another way too, the rest is not kept.
+      if may_hold l b own held e.q u least = false || are_spared c k n f b o u v = false then Err
+      else (
+        give_then c k l b y by one two since own held still u to e.q least;
+        give_then c k l b y by one two since own held still u from e.m least;
+        Ok taken))
+    else if does_bound c l b e.z e.r lo hi false = false || may_hold l b own held e.q v least = false then Err
+    else (
+      let whose : u64 = row own (row l.top (b.term + e.m)) in
+      if whose >= least && whose = y.dawn +| 2 * on && from <> to then (
+        give_then c k l b y by one two since own held still v to e.q least;
+        Ok taken)
+      else if a < taken then Err
+      else (
+        give_then c k l b y by one two since own held still v from e.q least;
+        give_then c k l b y by one two since own held still u from e.m least;
+        Ok (a + 1))))
 
 let give_cuts (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
 = let ob : usize = b.op in
   let vb : usize = b.value in
   let y = the_day k f b in
   let least = the_value b 0 in
+  \ The last call that facts were of, and how many of its operands have theirs.
+  let call : mutable usize = max usize in
+  let taken : mutable int{0..64} = 0 in
   for x in from_row l.xend f .. row l.xend f
     invariant len own = old (len own) && len held = old (len held)
   do
     let i = row l.from x in
     let o = ob + (i -| 1) in
     if i = 0 || o >= row c.fend f || the_top c l b (row l.term x) <> 45 then ()
+    else if meaning c.class c.oname o = 8 || meaning c.class c.oname o = 81 then (
+      let e = take_apart l b (row l.term x) in
+      let told : mutable bool = false in
+      let twice = meaning c.class c.oname o = 81 in
+      for arm in 0 .. 2
+        invariant len own = old (len own) && len held = old (len held)
+      do
+        if told || arm = 1 && twice = false then ()
+        else (
+          let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+          let at = does_pass_at c n b o (arm = 1) in
+          let hi : int{0..64} = if the_wants k at < 64 then the_wants k at else 64 in
+          (if call = at || twice then () else (call <- at; taken <- 0));
+          for a in 0 .. hi
+            invariant len own = old (len own) && len held = old (len held)
+          do
+            if told then ()
+            else (
+              match give_cut c k l f b by one two since still own held at a e (if twice then 0 else taken) with
+              | Ok m -> (if twice then () else taken <- m); told <- true
+              | Err -> ())
+          done)
+      done)
     else if meaning c.class c.oname o <> 200 || meaning c.class k.detail o <> 237 && meaning c.class k.detail o <> 225 then ()
     else (
       let j = row by (vb + the_operand k o 0) in
@@ -272,10 +401,10 @@ let give_cuts (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u3
   done
 
 (* Whether one of the operands of the operation is such a slice. *)
-let find_cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool
-  ensures result ==> (exists (a in 0 .. 64). cut_so c k l n f b x a)
+let find_cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (second : bool) : bool
+  ensures result ==> (exists (a in 0 .. 64). cut_so c k l n f b x a second)
 = let a : mutable u32 = 0 in
-  while a < 64 && is_cut_so c k l n f b x a = false
+  while a < 64 && is_cut_so c k l n f b x a second = false
     invariant a <= 64
     decreases 64 - a
   do a <- a + 1 done;
@@ -284,7 +413,7 @@ let find_cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base
 let mark_cuts (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (good : inout mutable [u8]) : unit
 = for x in from_row l.xend f .. row l.xend f
     invariant len good = old (len good)
-    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || (exists (a in 0 .. 64). cut_so c k l n f b y a)
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || (exists (a in 0 .. 64). cut_so c k l n f b y a false || cut_so c k l n f b y a true)
   do
-    if x < len good && good.[x] = 0 && the_top c l b (row l.term x) = 45 && find_cut c k l n f b x then good.[x] <- 3 else ()
+    if x < len good && good.[x] = 0 && the_top c l b (row l.term x) = 45 && (find_cut c k l n f b x false || find_cut c k l n f b x true) then good.[x] <- 3 else ()
   done

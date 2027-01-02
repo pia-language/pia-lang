@@ -1,0 +1,15 @@
+(* Products of numbers that are small enough only by their types: a loop's variable,
+   which is an index, and a number made narrower. *)
+
+let squares (out' : out [u32]) (n : int{0..1000}) : unit
+  requires len out' = n
+  ensures forall (i in 0 .. n). out'.[i] = i * i
+= for i in 0 .. n
+    invariant forall (k in 0 .. i). out'.[k] = k * k
+  do out'.[i] <- i * i done
+
+let area (xs : [u8]) (w : usize) : u32
+  requires len xs <= 1000 && w <= 1000
+= let n : int{0..1000} = len xs in
+  let m : int{0..1000} = w in
+  n * m

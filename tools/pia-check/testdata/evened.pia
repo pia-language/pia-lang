@@ -1,0 +1,18 @@
+(** How long a view of lent bytes is: an address that is no multiple of an
+    element's bytes lends none, and the goal before the view says that it is one.
+*)
+
+let last (at : usize) : u64
+  requires unsafe lent at 32 && at % 8 = 0
+= let w : [u64] = unsafe view at 4 in
+  w.[3]
+
+let pick (at : usize) (n : usize) (i : usize) : u32
+  requires unsafe lent at 400 && at % 4 = 0 && i < n && n <= 100
+= let w : [u32] = unsafe view at n in
+  w.[i]
+
+let put (b : inout [u8; 64]) (x : u16) : unit
+  requires unsafe pointer b % 2 = 0
+= let w : mutable [u16] = unsafe view (unsafe pointer b + 8) 4 in
+  w.[2] <- x

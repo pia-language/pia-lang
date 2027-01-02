@@ -1,6 +1,7 @@
 """Checks every Pia example in the public documentation against piac.
 
-Usage: doc_examples_test.py <piac> [--pia <pia>] <markdown file>...
+Usage: doc_examples_test.py <piac> [--pia <pia>] [--library <folder>]
+                            <markdown file>...
 
 Each ```ocaml block in a checked Markdown file is a complete Pia program.
 By default it must verify: `piac --verify` exits 0, so every goal in it is
@@ -30,6 +31,10 @@ An example that a later ```console block proves with the same flags,
 command's run is the check, and its exit code must still be the one the
 block expects. A failing example's counterexample search is the slowest
 step of a page (#1491), and it ran twice.
+
+A command or `flags` may say `$(piac --library-dir)`, as a reader's shell
+would: it stands for the folder --library names, which holds the library's
+interfaces, or for what piac answers when there is no --library.
 
 A ```console block whose first line is `$ piac ...` runs that command in the
 directory holding the examples written so far, where `lib` is the
@@ -127,6 +132,17 @@ def matches(expected, actual):
             matches(expected[1:], actual[1:]))
 
 
+LIBRARY_DIR = "$(piac --library-dir)"
+
+
+def library_dir(piac, folder):
+    """What `$(piac --library-dir)` stands for, quoted for shlex."""
+    if not folder:
+        folder = subprocess.run([piac, "--library-dir"], capture_output=True,
+                                text=True).stdout.strip()
+    return shlex.quote(folder)
+
+
 def is_command(line, pia):
     """Whether a console line is a command this test runs."""
     return line.startswith("$ piac") or bool(pia and line.startswith("$ pia "))
@@ -176,6 +192,11 @@ def main():
     if docs[:1] == ["--pia"]:
         pia = os.path.abspath(docs[1])
         docs = docs[2:]
+    folder = None
+    if docs[:1] == ["--library"]:
+        folder = os.path.abspath(docs[1])
+        docs = docs[2:]
+    library = library_dir(piac, folder)
     failures = []
     checked = 0
     for doc in docs:
@@ -190,6 +211,12 @@ def main():
             # The literate page's program so far, for `continues`.
             program = []
             every = list(blocks(doc))
+            for _, info, directives, body in every:
+                if "flags" in directives:
+                    directives["flags"] = directives["flags"].replace(LIBRARY_DIR, library)
+                if info == "console":
+                    body[:] = [l.replace(LIBRARY_DIR, library) if is_command(l, pia) else l
+                               for l in body]
             # Console lines that prove an earlier example, with the exit
             # code that example expects.
             deferred = {}
