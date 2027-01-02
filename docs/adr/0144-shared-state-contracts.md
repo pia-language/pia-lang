@@ -164,6 +164,49 @@ let pop : (h : borrowed heap) -> lease @changes(listed h.id)
 
 `List.on s b` says that block `b` is on the list `s`. While it is true, the state holds the block's memory: ADR 0141's walk counts it as one more holder, so `writable x` is false of a listed block, and a write to one is allowed only in a function marked with `@changes` of its state. Any other write is an error that names the list. When `pop` takes the block off, its memory belongs to the lease that `pop` returns.
 
+### 5a. A record may own memory too (amendment, 2027-01-02)
+
+Status: accepted (Dean, 2027-01-02, leases first and then the heap's list). Not built yet. Section 5 puts ownership on a module state. The library's memory is not in one: a pool, a slab and a heap are records, one for each thread, and their blocks are slices of a field `mem`. So the mark goes on the field.
+
+It is needed for more than the free list. A pool keeps `mem` while others hold leases that view parts of it, and piac takes the module's word that the parts are apart ([#2498](https://github.com/pia-language/pia-lang/issues/2498)). Two programs on the shipped `Pia.Mem.Pool` prove something false that way, with nothing in the trust report:
+
+- `reset` while a block is lent. The next `take` lends the block a second time.
+- Two pools with the same `id`, which callers choose. A lease of one is given back to the other.
+
+The field says which blocks are lent, and where each lies:
+
+```text
+let pool = let (t : type) (r : region) => type {
+  mem : borrowed(r) mutable [t] @lends(taken, place);
+  ...
+  heap : Blocks.heap; id : int } @linear @sealed
+
+let spec taken (p : pool t r) (x : u64) : bool = Blocks.live p.heap x
+let spec place (p : pool t r) (x : u64) : span = { at = x * p.size; size = p.size }
+```
+
+While `taken p x`, the elements at `place p x` belong to whoever holds the lease of `x`. The rest of `mem` is the record's. Four rules follow, and each is a goal at the place where it could go wrong:
+
+| Where | The goal |
+| --- | --- |
+| A lease is built, `{ slot = p.mem.[a .. b]; i = x; owner = p.id }` | `x` was not lent and is now, `a .. b` is `place p x`, and it shares no element with any other lent block |
+| The record leaves a function, or a call gets it | the blocks lent are those before, with the leases built added and the leases ended taken away, and each block that stayed lent lies where it lay |
+| `mem` is read, written, or passed on as a slice | no lent block has an element there |
+| A lease is given back | its `owner` is the record's name |
+
+- **What is said of a lent block's contents.** Nothing, by the record: a contract or an invariant that reads `mem` at a lent block is refused, since the holder may write at any time. When a lease ends, the record knows what its slot held then.
+- **The name is the record's own.** It comes from section 3, so `make` proves it unused, as `Pia.Mem.Heap` does by hand with a counter. Callers stop choosing ids.
+- **The record is `@linear` and `@sealed`**, or a copy, or a caller that writes `heap`, could lend a block again. `pool` and `slab` are neither today, so their literals outside the library become calls of `make`. That is a breaking change, and it ships a migration rule or a line in the release notes that says why there is none.
+- **Without the mark**, a sealed lease is checked as any other value with one owner already is: what it lends must be apart from what its lender still holds. So the exemption that causes #2498 goes away, and with it nothing is trusted silently.
+
+**The free list** then uses the same rule. A listed block is not lent, so the heap may read its link, and nobody else may write it. That proves one of the list's three assumptions, in `word`: that a block's first word is what `push` put there. The other two stay, and the trust report keeps listing them, because they are about other threads' writes (`fetch`) and about a lease that comes back from one (`hand_back`).
+
+**Tried by hand** on a small pool, with the goals written as contracts and today's piac: `take` proves them, and so does the lemma that two blocks are apart. `reset`, and a pool that changes its block size while blocks are lent, do not prove, as they should not. `Slab` and `Tiers` already have the lemma, `apart`. In `Pool`, `Slab` and `Tiers` the field `mem` is used only to build leases; `Spans` and `Heap` also pass free parts of it to `madvise`, which needs the third goal.
+
+**Order.** Leases first, since they prove false things today: the rule on a small pool, then `Pool`, `Slab`, `Tiers`, `Spans` and `Heap`. The free list after that. The rule in `pia-check` and its Lean proof are in the same pull request as the rule.
+
+**What may go wrong.** The second goal speaks of every block, so it may be slow in `Tiers` and `Heap`, whose layout depends on a table of runs. If it is, the layout gets a theory of its own, proved once, instead of a larger limit.
+
 ### 6. One name from the theory to the bytes
 
 | Level | What it says of the state | What piac proves |

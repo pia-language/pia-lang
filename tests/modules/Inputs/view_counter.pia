@@ -1,0 +1,11 @@
+(* Takes a `view usize` from other modules (view_box_owned_errors.pia). *)
+module Demo.Counter : Counter
+import Pia.Range.Laws
+
+interface Counter = sig
+  let counted : (v : view usize) -> usize requires ok v
+end
+
+let counted (v : view usize) : usize
+  requires ok v
+= v |> count

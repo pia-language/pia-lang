@@ -322,6 +322,21 @@ SharedNames sharedNames(const Node &program) {
   return {"Pia.Mem.Shared", "Pia.Mem.Pool", "Pia.Mem.Alloc"};
 }
 
+// Whether boxes over the concept `c` may come from another module or go to
+// one: whether this program imports the concept or its interface lists it.
+// An interface that shows a box but not its concept is for C alone, since
+// no importer can name the box's type.
+bool crossesModules(const Node &program, const std::string &c) {
+  if (c.find('.') != std::string::npos)
+    return true;
+  for (const NodePtr &item : program.kids)
+    if (item->kind == NodeKind::Interface)
+      for (const NodePtr &k : item->kids)
+        if (k->text == c)
+          return true;
+  return false;
+}
+
 // The items that make `box_in C a r`, a box over the concept made in a
 // shared allocator (Pia.Mem.Shared, ADR 0120 step 9): the box, whose
 // object is laid out in a block of the allocator's words, and the
@@ -441,7 +456,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
                          std::map<std::string, BoxOp> &ops,
                          std::set<std::string> &directs,
                          const LeaseNames &lease, const SharedNames &shared,
-                         syntax::Diagnostics &diags) {
+                         bool crosses, syntax::Diagnostics &diags) {
   const std::string m = mangle(cname);
   const std::string theory = cat("erased_", m);
   const std::string boxType = cat("box_", m);
@@ -449,7 +464,9 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
   // drop of its own, through its descriptor; it is then not copied, and
   // the functions that only read it borrow it.
   // A box `make` may put out of line gives its block back when dropped.
-  bool owning = !lease.heap.empty() || !shared.shared.empty();
+  // So does a box another module may have made, which this one cannot tell
+  // from its own (#2526).
+  bool owning = crosses || !lease.heap.empty() || !shared.shared.empty();
   if (closed)
     for (const std::string &t : *closed)
       owning |= drops.count(t) != 0;
@@ -2004,6 +2021,17 @@ void relocate(Node &n, syntax::SourceLoc at) {
     relocate(*k, at);
 }
 
+// What shows the type `box` to another module, or null: this program's
+// interface, or an item it imports.
+const Node *shownElsewhere(const Node &program, const std::string &box) {
+  for (const NodePtr &item : program.kids)
+    if ((item->kind == NodeKind::Interface ||
+         item->text.find('.') != std::string::npos) &&
+        mentionsName(*item, box))
+      return item.get();
+  return nullptr;
+}
+
 // Adds the items of `view entry`, spelled `box_view_<id>`, to `program`.
 // False after an error.
 bool expandView(Node &program, const std::string &id, const std::string &entry,
@@ -2026,6 +2054,24 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
       }
     if (auto l = facts->lent.find(cat("view_", id)); l != facts->lent.end())
       lent = l->second;
+  }
+  // Such a box owns its block, which only this module knows: another one
+  // copies every `view e` freely, and would give the block back twice.
+  if (!spills.empty()) {
+    if (const Node *shown = shownElsewhere(program, cat("box_view_", id))) {
+      std::string message;
+      append(message, "a view of ", *spills.begin(),
+             " is too large for a 'view ", entry,
+             "' box's line, so its box owns a block from the heap, and ",
+             shown->kind == NodeKind::Interface
+                 ? cat("the interface '", shown->text, "' shows 'view ", entry,
+                       "' to")
+                 : cat("'", shown->text, "' shares 'view ", entry, "' with"),
+             " other modules, which copy it as one that owns nothing: box a "
+             "smaller view, or keep this one inside the module (#2529)");
+      diags.error(at, message);
+      return false;
+    }
   }
   std::vector<std::pair<std::string, std::string>> types;
   const std::vector<std::pair<std::string, std::string>> *closed = nullptr;
@@ -2263,9 +2309,9 @@ void expandErasedBoxes(
       }
     }
     conceptBoxes().insert(cat("box_", mangle(c)));
-    std::string src =
-        erasedSource(c, *conceptItem, box, *from, whyNot, closed, words, drops,
-                     ops, directs, lease, shared, diags);
+    std::string src = erasedSource(c, *conceptItem, box, *from, whyNot, closed,
+                                   words, drops, ops, directs, lease, shared,
+                                   crossesModules(program, c), diags);
     if (diags.hasErrors()) return;
     syntax::Diagnostics local;
     NodePtr extra = syntax::parseProgram(src, local);
