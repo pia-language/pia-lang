@@ -30,7 +30,7 @@ let around_while (c : bool) (q : inout mutable r) : unit
     done));
   put q
 
-(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+(* CHECK: chosen_slices.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
 *)
 let stale_name (c : bool) (q : inout mutable r) : u8
   requires q.b.[0] = 0
@@ -40,7 +40,7 @@ let stale_name (c : bool) (q : inout mutable r) : u8
   put q;
   k.b.[0]
 
-(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+(* CHECK: chosen_slices.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
 *)
 let stale_field (c : bool) (q : inout mutable r) : u8
   requires q.b.[0] = 0
@@ -50,7 +50,7 @@ let stale_field (c : bool) (q : inout mutable r) : u8
   q.b.[0] <- 3;
   k.[0]
 
-(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+(* CHECK: chosen_slices.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
 *)
 let stale_loop (c : bool) (q : inout mutable r) : u8
   requires q.b.[0] = 0
@@ -72,7 +72,7 @@ let take (q : borrowed(x) inout mutable s) (x : [u8]) : unit
   ensures len q.b = len x
 = q.b <- x
 
-(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+(* CHECK: chosen_slices.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
 *)
 let stale_swap (c : bool) (q : inout mutable s) (x : inout mutable [u8]) : u8
   requires len x = 1 && x.[0] = 0 && len q.b = 1

@@ -20,18 +20,18 @@ let set_view (q : inout mutable view) : u8 =
 
 let writes_a_name (buf : [u8]) : u8 =
   let k : mutable = buf in
-(* CHECK: lambda_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
+(* CHECK: lambda_writes_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
 *)
   run (let [inout k] (x : u8) : u8 => set k)
 
 let writes_a_record (buf : [u8]) : u8 =
   let q : mutable view = { d = buf; n = 0 } in
-(* CHECK: lambda_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
+(* CHECK: lambda_writes_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
 *)
   run (let [inout q] (x : u8) : u8 => set_view q)
 
 let writes_beside (buf : [u8]) (into : inout mutable [u8]) : u8 =
   let k : mutable = buf in
-(* CHECK: lambda_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
+(* CHECK: lambda_writes_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
 *)
   call (let [borrowed into, inout k] (x : inout mutable u8) : u8 => if len into > 0 then set k else 0)
