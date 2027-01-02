@@ -1,0 +1,85 @@
+(* Pia.Http2.Frame (#1684, ADR 0081): the nine bytes before every HTTP/2 frame
+   (RFC 9113, section 4.1), and what the sizes of the payloads may be.
+
+   `framed` says what nine bytes mean. Reading them and writing them are both
+   proved against it, so what one side writes the other reads. *)
+module Pia.Http2.Frame : Frames
+
+interface Frames = sig
+  (** What a frame says before its payload: how long that is, what the frame is, its flags, and the stream that it is for, 0 for the connection. *)
+  let head = type { size : int{0..16777215}; kind : u8; flags : u8; stream : int{0..2147483647} }
+  (** The nine bytes at `at` say `h`. The first bit of the stream is not part of its number, and says nothing. *)
+  let spec framed : (s : [u8]) -> (at : usize) -> (h : head) -> bool
+  (** Nine bytes say one thing only. *)
+  let lemma framed_once : (s : [u8]) -> (at : usize) -> (g : head) -> (h : head) -> unit
+    requires framed s at g && framed s at h
+    ensures g = h
+  let read_head : (s : [u8]) -> (at : usize) -> head
+    requires 9 <= len s && at <= len s - 9
+    ensures framed s at result
+  let write_head : (s : borrowed inout mutable [u8]) -> (at : usize) -> (h : head) -> unit
+    requires 9 <= len s && at <= len s - 9
+    ensures len s = old (len s) && framed s at h
+    ensures forall (j in 0 .. len s). j < at || at + 9 <= j ==> s.[j] = old (s.[j])
+  (** A number in the four bytes at `at`, the first the greatest. *)
+  let spec word : (s : [u8]) -> (at : usize) -> u32
+  let read_word : (s : [u8]) -> (at : usize) -> u32
+    requires 4 <= len s && at <= len s - 4
+    ensures result = word s at
+  let write_word : (s : borrowed inout mutable [u8]) -> (at : usize) -> (v : u32) -> unit
+    requires 4 <= len s && at <= len s - 4
+    ensures len s = old (len s) && word s at = v
+    ensures forall (j in 0 .. len s). j < at || at + 4 <= j ==> s.[j] = old (s.[j])
+end
+
+let head = type { size : int{0..16777215}; kind : u8; flags : u8; stream : int{0..2147483647} }
+
+let spec word (s : [u8]) (at : usize) : u32
+= if at < len s && 4 <= len s - at then
+    (let a : u32 = s.[at] in
+     let b : u32 = s.[at + 1] in
+     let c : u32 = s.[at + 2] in
+     let d : u32 = s.[at + 3] in
+     ((a << 24) | (b << 16) | (c << 8) | d))
+  else 0
+
+let spec framed (s : [u8]) (at : usize) (h : head) : bool
+= if at < len s && 9 <= len s - at then
+    (let a : u32 = s.[at] in
+     let b : u32 = s.[at + 1] in
+     let c : u32 = s.[at + 2] in
+     h.size = ((a << 16) | (b << 8) | c) && h.kind = s.[at + 3] && h.flags = s.[at + 4]
+     && h.stream = (word s (at + 5) & 0x7FFF'FFFF))
+  else false
+
+let lemma framed_once (s : [u8]) (at : usize) (g : head) (h : head) : unit = ()
+
+let read_word (s : [u8]) (at : usize) : u32
+= let a : u32 = s.[at] in
+  let b : u32 = s.[at + 1] in
+  let c : u32 = s.[at + 2] in
+  let d : u32 = s.[at + 3] in
+  ((a << 24) | (b << 16) | (c << 8) | d)
+
+let write_word (s : borrowed inout mutable [u8]) (at : usize) (v : u32) : unit
+= s.[at] <- v >> 24;
+  s.[at + 1] <- (v >> 16) & 0xFF;
+  s.[at + 2] <- (v >> 8) & 0xFF;
+  s.[at + 3] <- v & 0xFF
+
+let read_head (s : [u8]) (at : usize) : head
+= let a : u32 = s.[at] in
+  let b : u32 = s.[at + 1] in
+  let c : u32 = s.[at + 2] in
+  let size : int{0..16777215} = ((a << 16) | (b << 8) | c) in
+  let stream : int{0..2147483647} = read_word s (at + 5) & 0x7FFF'FFFF in
+  { size = size; kind = s.[at + 3]; flags = s.[at + 4]; stream = stream }
+
+let write_head (s : borrowed inout mutable [u8]) (at : usize) (h : head) : unit
+= let n : u32 = h.size in
+  s.[at] <- n >> 16;
+  s.[at + 1] <- (n >> 8) & 0xFF;
+  s.[at + 2] <- n & 0xFF;
+  s.[at + 3] <- h.kind;
+  s.[at + 4] <- h.flags;
+  write_word s (at + 5) h.stream

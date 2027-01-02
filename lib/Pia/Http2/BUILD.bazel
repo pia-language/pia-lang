@@ -1,0 +1,27 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# Pia.Http2 (#1684, #1686, ADR 0081): the parts of an HTTP/2 server.
+# tests/std/http2.pia checks their goals, and tests/std:http2_run_test runs them.
+
+package(default_visibility = ["//visibility:public"])
+
+# Its tests read the source, to write its interfaces.
+exports_files([
+    "Frame.pia",
+    "Huffman.pia",
+])
+
+# The heads of frames (RFC 9113, section 4.1).
+pia_library(
+    name = "frame",
+    src = "Frame.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Text in HPACK's Huffman code (RFC 7541, section 5.2).
+pia_library(
+    name = "huffman",
+    src = "Huffman.pia",
+    target_compatible_with = PIA_TARGETS,
+)

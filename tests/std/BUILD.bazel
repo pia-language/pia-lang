@@ -66,6 +66,8 @@ filegroup(
         "//lib/Pia/Float:nn",
         "//lib/Pia/Float:trig",
         "//lib/Pia/Format:safetensors",
+        "//lib/Pia/Http2:frame",
+        "//lib/Pia/Http2:huffman",
         "//lib/Pia/Image/Gif:decode",
         "//lib/Pia/Image/Gif:encode",
         "//lib/Pia/Image/Gif:lzw",
@@ -176,6 +178,7 @@ filegroup(
         "//lib/Pia/Task/Crew:promise",
         "//lib/Pia/Task/Crew:scope",
         "//lib/Pia/Task/Crew:signal",
+        "//lib/Pia/Task/Crew:wire",
         "//lib/Pia/Task:crew",
         "//lib/Pia/Task:finish",
         "//lib/Pia/Task:queue",
@@ -327,6 +330,8 @@ lit_tests(
         "//lib/Pia/Compress:Huffman.pia",
         "//lib/Pia/Compress:Inflate.pia",
         "//lib/Pia/Compress:Zlib.pia",
+        "//lib/Pia/Http2:Frame.pia",
+        "//lib/Pia/Http2:Huffman.pia",
         "//lib/Pia/Crypto:Keccak.pia",
         "//lib/Pia/Crypto:Message.pia",
         "//lib/Pia/Crypto:Sha256.pia",
@@ -3984,6 +3989,30 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_crew_io_run)"],
     data = [":task_crew_io_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/http2_run.pia: HTTP/2's frames and compressed strings, and the wire that
+# they come over (#1684).
+pia_binary(
+    name = "http2_run",
+    src = "Inputs/http2_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Http2:frame",
+        "//lib/Pia/Http2:huffman",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:wire",
+    ],
+)
+
+sh_test(
+    name = "http2_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :http2_run)"],
+    data = [":http2_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

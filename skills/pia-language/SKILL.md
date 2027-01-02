@@ -282,6 +282,7 @@ In all of them: guard each `resume` with `if g.live`, bound the driving loop wit
 - **The first answer**: the finder `set`s an event, and the others look at `is_set` between steps.
 - **A time limit**: `limit_to k s ns` on a stream. **A pace**: `sleep k ns`.
 - **Leader and followers**: a scope of tasks that all `accept` on one listener until `stop k l`.
+- **A protocol over any connection**: `(s : type where Wire s && Sendable s && Shareable s)` of `Pia.Task.Crew.Wire`, with `receive k w buf`, `send k w buf`, `end_writes k w` and `hang_up k w`. Import `Wire` alone: the functions of a concept come with it.
 - **Never wait**: `offer` and `poll` on a channel, in the place of `send` and `recv`, so a ring of tasks cannot get stuck.
 
 ## Pitfalls
