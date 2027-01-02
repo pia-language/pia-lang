@@ -1250,9 +1250,9 @@ void Gen::enterWithStates(const Node &loop) {
       for (const auto &[name, y] : scope)
         if (y && !y->region && !y->state && y->type &&
             mayHold(s->type, y->type) &&
-            (y == x || (!stored.empty() &&
-                        sharesSlices(y->type, /*sealedOnly=*/true) &&
-                        meet(storageLent({y}), stored))))
+            (y == x ||
+             (!stored.empty() && sharesSlices(y->type, /*sealedOnly=*/true) &&
+              meet(storageLent({y}), stored))))
           give(y, s->selfLoan);
   };
   // The states that the call `n` may return what they held of.
@@ -1260,9 +1260,9 @@ void Gen::enterWithStates(const Node &loop) {
     for (const sema::FuncSig *sig : calledBy(n)) {
       // Which states an instance takes is not known before it is made.
       bool generic = sig->isGeneric();
-      if (generic ? !mayReturnHeld(*sig)
-                  : !sig->result || sig->resultRegions.empty() ||
-                        lendsFresh(*sig))
+      if (generic
+              ? !mayReturnHeld(*sig)
+              : !sig->result || sig->resultRegions.empty() || lendsFresh(*sig))
         continue;
       for (const BindingPtr &s : states)
         if (generic || (mayHold(sig->result, s->type) &&
@@ -1307,8 +1307,7 @@ void Gen::enterWithStates(const Node &loop) {
     Lenders from;
     names(value, seen, from);
     for (const BindingPtr &x : from) {
-      if (x == to ||
-          (!x->region && (!x->type || !mayHold(to->type, x->type))))
+      if (x == to || (!x->region && (!x->type || !mayHold(to->type, x->type))))
         continue;
       // A loan of what a call took from a state, if anything.
       if (x->region && llvm::none_of(states, [&](const BindingPtr &s) {
