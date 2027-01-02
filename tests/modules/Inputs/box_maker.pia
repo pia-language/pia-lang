@@ -1,0 +1,31 @@
+(* Makes a box over a concept in a block from the heap, for
+   box_owned_import.pia and box_owned_import_errors.pia (#2526). *)
+module Demo.Maker : Maker
+
+interface Maker = sig
+  let meta Sensor : concept
+  let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+  let oom = type | OutOfMemory
+  let build : (n : u64) -> result (box Sensor) oom
+    ensures (match result with | Ok b -> full b | Err _ -> true)
+  let eat : (b : moved box Sensor) -> u32 requires full b
+end
+
+let oom = type | OutOfMemory
+let heap = type | Heap
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Sensor (t : type) : concept = sig
+  let level : (s : t) -> u32
+end
+
+(* 112 bytes: more than a box's line holds on either target. *)
+let wide = type { a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64; j : u64; k : u64; l : u64; m : u64; n : u64 }
+let level (s : wide) : u32 = 7
+
+let build (n : u64) : result (box Sensor) oom
+  ensures (match result with | Ok b -> full b | Err _ -> true)
+= let w : wide = { a = n; b = n; c = n; d = n; e = n; f = n; g = n; h = n; i = n; j = n; k = n; l = n; m = n; n = n } in
+  make Heap w
+
+let eat (b : moved box Sensor) : u32 requires full b = level b

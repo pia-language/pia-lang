@@ -14,6 +14,7 @@ lit_tests(
         "Inputs/*.pia.md",
         "Inputs/advisories/*.toml",
     ]) + [
+        "//lib/Pia:Range.pia",
         "//lib/Pia/Mem:Alloc.pia",
     ],
     tools = [
