@@ -8,6 +8,7 @@ piac=$2
 check=$3
 opened=$4
 full=$5
+entered=$6
 
 core=$tmp/opened.core
 "$piac" --verify --no-lint --core-file="$core" "$opened" >/dev/null ||
@@ -95,4 +96,23 @@ laid_out
 swap=$(string __pia_stateful_swap)
 bump=$(string __pia_stateful_bump)
 is "a call that leaves the state by another contract" "$(each "$callee" "$swap" "$bump")" " bump+swap"
+
+# Code that a function is given may open the state while that function runs.
+core=$tmp/entered.core
+"$piac" --verify --no-lint --core-file="$core" "$entered" >/dev/null || fail "piac, on entered"
+expect 0 "$core" "6 more are the invariant of a module's state"
+expect 0 "$core" "0 more are taken on the compiler's word"
+laid_out
+# Without a goal right before the call nobody who opens the state then may rely
+# on the invariant, nor the function itself after the call.
+compare=$(string pia.cmp)
+is "no goal before" "$(each "$named" "$(string pia_contract.obligation)" "$compare")" \
+  " __pia_stateful_run+__pia_stateful_run_if+get+plain+run+run_if __pia_stateful_run+__pia_stateful_run_if+get+plain+run+run_if"
+# A call in a function that shows no such goal runs code that may open the state.
+is "a call that may open it" "$(each "$callee" "$(string raised)" "$(string 'hook.f@entered.pia:14:23')")" \
+  " __pia_stateful_run+__pia_stateful_run_if+get+plain+run+run_if"
+# After the call the state is the one of before, or some of it is.
+is "nothing forgotten" "$(each "$named" "$(string pia_contract.havoc_others)" "$compare")" " __pia_stateful_run __pia_stateful_run_if"
+is "only a part forgotten" "$(each "$detail" "$(string 'operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 0>')" "$(string 'kind=4 : i32')")" \
+  " __pia_stateful_run __pia_stateful_run_if"
 echo PASS

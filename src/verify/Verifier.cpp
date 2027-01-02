@@ -2048,6 +2048,13 @@ static bool onlyGuards(mlir::func::FuncOp fn) {
          fn->hasAttr("pia.promise_any");
 }
 
+// Whether a call of `callee` may run code that opens a module's state, as the
+// interface of another module says.
+static bool importedReenters(mlir::func::FuncOp callee) {
+  return callee && callee->hasAttr(PiaDialect::getImportAttrName()) &&
+         callee->hasAttr("pia.reenters");
+}
+
 // Whether a goal at `op` is that the guard of a theory's step holds.
 static bool asksGuard(mlir::SymbolTable &symbols, Operation *op) {
   if (op->hasAttr("pia.guards_step"))
@@ -2376,6 +2383,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       if (auto it = terms.loops.find(op); it != terms.loops.end())
         o.loop = it->second.second;
       o.detail = detailOf(op);
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+          call &&
+          importedReenters(FunctionIndex::callee(&scan.functions, call)))
+        o.detail = "pia.reenters";
       o.region = op->getParentRegion()->getRegionNumber();
       for (Value v : op->getOperands())
         o.operands.push_back(valueAt.at(v));

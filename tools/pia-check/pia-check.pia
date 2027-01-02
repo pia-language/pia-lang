@@ -68,6 +68,7 @@ import Pia.Check.States.States as St
 import Pia.Check.Lends.Lends as LD
 import Pia.Check.Tiles.Tiles as TL
 import Pia.Check.Within.Within as WI
+import Pia.Check.Entered.Entered as EN
 import Pia.Check.Lasting.Lasting as LA
 import Pia.Check.Runs.Runs as RU
 import Pia.Check.Copies.Copies as CP
@@ -1196,19 +1197,23 @@ let find_lasting (r : region) (s : borrowed inout mutable G.space r) (c : R.core
 = let values = len k.said in
   let names = len c.class in
   let terms = len l.top in
-  if values > 0x4000_0000 || names > 0xffff_ffff || terms > 0xffff_ffff || size_of u32 <> 4 then Err
+  let functions = len c.fname in
+  if values > 0x4000_0000 || names > 0xffff_ffff || terms > 0xffff_ffff || functions > 0xffff_ffff || size_of u32 <> 4 then Err
   else (
-    match G.map s (4 * values + 4 * names + 4 * terms + 4) with
+    match G.map s (4 * values + 4 * names + 4 * terms + functions + 4) with
     | Err _ -> Err
     | Ok m ->
       let a = 4 * values in
       let e = a + 4 * names in
       let by : mutable [u32] = cast m.[0 .. a] in
       let group : mutable [u32] = cast m.[a .. e] in
-      let need : mutable [u32] = cast m.[e .. e + 4 * terms] in
+      let i = e + 4 * terms in
+      let need : mutable [u32] = cast m.[e .. i] in
+      let may : mutable [u8] = m.[i .. i + functions] in
       LD.fill c k by;
+      EN.tie c k by;
       LA.find c k l by group need;
-      LA.check c k l by group lasting;
+      EN.check c k l by group may lasting;
       Ok)
 
 (* Marks there, with 2, those of a second run. *)
