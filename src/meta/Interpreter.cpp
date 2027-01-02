@@ -1,5 +1,7 @@
 #include "meta/Interpreter.h"
 
+#include "meta/Expand.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -252,6 +254,12 @@ bool hasBinderText(NodeKind k) {
 }
 
 }  // namespace
+
+bool isBuiltinName(const std::string &name) {
+  static const std::set<std::string> types = {"string", "item", "list",
+                                              "syntax", "type_decl"};
+  return types.contains(name) || metaBuiltins().contains(name);
+}
 
 bool Interpreter::isCoreBuiltin(const std::string &name) {
   return syntax::isCoreBuiltin(name);

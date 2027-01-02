@@ -59,6 +59,10 @@ struct Options {
   ComptimeHost comptime;
 };
 
+// Whether a metaprogram may write `name` with no definition of it: a builtin
+// such as `concat`, or a type of its values, such as `string`.
+bool isBuiltinName(const std::string &name);
+
 // Expands `program` in place. Reports each failure to `diags` and returns
 // false if there was one.
 bool expand(syntax::Node &program, syntax::Diagnostics &diags,

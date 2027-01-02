@@ -1,0 +1,14 @@
+(* A spec function that an interface exports may use an item a metaprogram
+   wrote if the interface lists the item, and importers then reason with it.
+   Unlisted, it is refused where the interface is written
+   (generated_export_errors.pia, #2607).
+// RUN: piac --emit=interface -o %t %S/Inputs/generated_listed.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+
+// CHECK: 1 proved, 0 failed, 0 skipped
+*)
+import Lib.Table.Api
+let lemma next () : unit
+  requires Lib.Table.at 0 = 5
+  ensures Lib.Table.at 0 + 1 = 6
+= ()

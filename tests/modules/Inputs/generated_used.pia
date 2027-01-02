@@ -1,0 +1,13 @@
+module M : G
+interface G = sig
+  let spec at : (x : int{0..1}) -> u8
+  let pick : (t : type) -> (x : t) -> t
+  let pair = type { a : u8; b : u8 } @derive(eq)
+  let spec same : (x : pair) -> (y : pair) -> bool
+end
+let meta make () : item = `( let table : [u8; 2] = [5; 6] )
+let spec at (x : int{0..1}) : u8 = table.[x]
+let pick (t : type) (x : t) : t requires table.[0] = 5 = x
+let pair = type { a : u8; b : u8 } @derive(eq)
+let spec same (x : pair) (y : pair) : bool = eq_pair x y
+make ()
