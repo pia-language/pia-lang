@@ -340,3 +340,4 @@ nav:
       - adr/0147-an-address-keeps-its-buffer.md
       - adr/0148-every-unsafe-access-is-checked.md
       - adr/0149-agree-on-each-key-separately.md
+      - adr/0150-a-mesh-that-hosts-only-proved-code.md

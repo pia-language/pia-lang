@@ -4,11 +4,11 @@
 #     sudo sh tools/imac/install_tests.sh              # install, or update
 #     sudo sh tools/imac/install_tests.sh --uninstall  # remove all of it
 #
-# It makes a hidden account, `pia-ci`, that is not an administrator and not in
-# `staff`, so it cannot open other people's home folders; asks for the two
-# keys the tests use and keeps them in that account; clones the repository
-# there; and starts a launchd job, dev.pia-lang.macos-tests, that runs as that
-# account, whoever is logged in.
+# It makes a hidden account, `pia-ci`, that is not an administrator; keeps it
+# out of everyone's home folder with an access-control entry on each; asks for
+# the two keys the tests use and keeps them in that account; clones the
+# repository there; and starts a launchd job, dev.pia-lang.macos-tests, that
+# runs as that account, whoever is logged in.
 set -eu
 
 name=pia-ci
@@ -21,12 +21,28 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ "$(uname)" = Darwin ] || { echo "this is for the iMac" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
 owner=${SUDO_USER:?run it with sudo from your own account}
+# pia-ci cannot read the folder this was started from, and git needs to.
+cd /
+
+deny="user:$name deny list,search"
+# The home folder of every other account, one a line.
+homes() {
+  for folder in /Users/*/; do
+    case "$folder" in
+      /Users/Shared/|/Users/Guest/|"$home/") ;;
+      *) echo "$folder" ;;
+    esac
+  done
+}
 
 if [ "${1:-}" = --uninstall ]; then
   launchctl bootout "system/$label" 2>/dev/null || true
   rm -f "$plist"
   # Only the account this script made: it names itself in RealName.
   if dscl . -read "/Users/$name" RealName 2>/dev/null | grep -q "Pia CI"; then
+    for folder in $(homes); do
+      chmod -a "$deny" "$folder" 2>/dev/null || true
+    done
     sysadminctl -deleteUser "$name"
   fi
   dseditgroup -o delete "$name" 2>/dev/null || true
@@ -47,13 +63,16 @@ chown -R "$name:$name" "$home/.config" "$home/state" "$home/scratch" "$home/bin"
 chown "$name:$name" "$home"
 chmod 700 "$home"
 
-# The account must not be able to read the home of whoever installs it.
-owner_home=$(dscl . -read "/Users/$owner" NFSHomeDirectory | awk '{print $2}')
-if sudo -u "$name" ls "$owner_home" >/dev/null 2>&1; then
-  echo "$name can list $owner_home, so nothing was started." >&2
-  echo "Close it to other accounts with: chmod o-rx $owner_home" >&2
-  exit 1
-fi
+# macOS counts every local account in `staff`, whatever its own group, and home
+# folders are open to staff. So each one gets an entry that keeps this account
+# out, and the install stops if it can still list one.
+for folder in $(homes); do
+  chmod +a "$deny" "$folder"
+  if sudo -u "$name" ls "$folder" >/dev/null 2>&1; then
+    echo "$name can still list $folder, so nothing was started." >&2
+    exit 1
+  fi
+done
 
 # One build queue for both accounts (tools/imac/bazelq).
 mkdir -p "$queue/tickets"

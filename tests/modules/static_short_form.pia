@@ -1,0 +1,24 @@
+(* A module may export a generic type in the short form, `let cell (t : type) =
+   type ...`, and have a static of it, as with `let cell = let (t : type) =>
+   type ...` (#2580).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --check %s
+// RUN: piac --emit=interface -o %t %s
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Cell.Cells.piai
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// IFACE: let cell (t : type) = type { v : t }
+// IFACE: let cell.count (t : type) : mutable u8
+*)
+module Cell : Cells
+
+interface Cells = sig
+  let cell (t : type) = type { v : t }
+  let bump : (t : type) -> (c : cell t) -> u8
+end
+
+let cell (t : type) = type { v : t }
+let cell.count (t : type) : mutable u8 = 0
+let bump (t : type) (c : cell t) : u8 = cell.count t <- 9; 1
+
+(* CHECK: 0 failed, 0 skipped
+*)
