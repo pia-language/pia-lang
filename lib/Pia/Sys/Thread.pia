@@ -249,12 +249,16 @@ let sched_getaffinity (pid : i32) (size : usize) (mask : out mutable [u64]) : i3
   ensures len mask = old (len mask)
 = extern "sched_getaffinity"
 
+(* How many bits of x are set, on its own so that the count's bits stay out
+   of the loop's goals. *)
+let ones (x : u64) : int{0..64} = popcount x
+
 let cores_x86_64 () : int{1..1024} @target(x86_64_linux)
 = let mask : mutable [u64; 16] = zeros in
   if sched_getaffinity 0 128 mask < 0 then 1
   else
     (let n : mutable int{0..1024} = 0 in
-     for i in 0 .. 16 invariant n <= i * 64 do n <- n + popcount mask.[i] done;
+     for i in 0 .. 16 invariant n <= i * 64 do (let c = ones mask.[i] in n <- n + c) done;
      if n < 1 then 1 else n)
 
 let sysctlbyname (name : borrowed [u8]) (value : out mutable [i32]) (size : inout mutable [usize]) (new : usize) (new_size : usize) : i32 @threadsafe
