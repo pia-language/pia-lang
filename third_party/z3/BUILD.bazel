@@ -1,5 +1,6 @@
 exports_files([
     "intblast_term_refs.patch",
+    "mam_ac_generation.patch",
     "mod_mul_rewrite.patch",
     "qfbv_memory_independent.patch",
     "sat_core_intblast.patch",

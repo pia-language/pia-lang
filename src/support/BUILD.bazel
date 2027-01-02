@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 
 # pia::cat (Cat.h): joins strings into one buffer sized once. It uses the
 # standard library only and sits outside the front end, so any part of the
@@ -17,4 +18,15 @@ cc_library(
     hdrs = ["Frame.h"],
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
+)
+
+# pia::crash (Crash.h): the stack a tool prints when it crashes.
+cc_library(
+    name = "crash",
+    srcs = ["Crash.cpp"],
+    hdrs = ["Crash.h"],
+    copts = PIA_MLIR_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = ["@llvm-project//llvm:Support"],
 )

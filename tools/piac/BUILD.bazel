@@ -32,6 +32,7 @@ PIAC_DEPS = [
     "//src/meta",
     "//src/migrate",
     "//src/sema",
+    "//src/support:crash",
     "//src/syntax",
     "//src/transforms",
     "//tools/pia-solve:signature",

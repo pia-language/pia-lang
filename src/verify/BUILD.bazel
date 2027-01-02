@@ -117,8 +117,35 @@ cc_library(
         ":presburger",
         ":strategy",
         "//src/sign",
+        "//src/support:crash",
         "//src/support:frame",
         "@llvm-project//llvm:Support",
+        "@z3//:z3_static",
+    ],
+)
+
+# A crash on a worker, its stack overflowed or not, prints that stack (#2586).
+cc_test(
+    name = "workers_test",
+    size = "small",
+    srcs = ["WorkersTest.cpp"],
+    copts = PIA_MLIR_COPTS,
+    deps = [
+        ":solve",
+        "//src/support:crash",
+        "@googletest//:gtest_main",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# Z3 searches alike whatever the heap held (#2586).
+cc_test(
+    name = "z3_memory_test",
+    size = "small",
+    srcs = ["Z3MemoryTest.cpp"],
+    copts = ["-fexceptions"],
+    deps = [
+        "@googletest//:gtest_main",
         "@z3//:z3_static",
     ],
 )
