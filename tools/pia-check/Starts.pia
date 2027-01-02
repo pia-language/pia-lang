@@ -31,6 +31,10 @@
    stands for: the address itself where that is its term, and else where the
    buffer that has the part starts.
 
+   A function may ask where the buffer that it is given starts. For a call that is
+   where the argument starts (`addressed`), and where a part of it does is so many
+   elements further on (`cut_after`).
+
    tests/lean/Starts.lean proves the rules over a memory of such buffers. *)
 module Pia.Check.Starts : Starts
 
@@ -71,6 +75,19 @@ interface Starts = sig
   let spec holder : (l : logic) -> (n : notes) -> (b : base) -> (p : u32) -> u32
   (** The constant p is where r starts. *)
   let spec starts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (r : u32) -> (p : u32) -> bool
+  (** Term w is where the buffer x starts, which is a part of another or none. *)
+  let spec addressed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (w : u32) -> bool
+  let is_addressed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (w : u32) -> bool
+    ensures result = addressed c k l n f b x w
+  let spec past : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (x : u32) -> (p : u32) -> (t : u32) -> (w : u32) -> bool
+  (** Term w is where a part of the buffer x starts, from the index on whose term
+      is `cut_at` of w. *)
+  let spec cut_at : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> u32
+  let the_cut_at : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> u32
+    ensures result = cut_at c k l b x w
+  let spec cut_after : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (w : u32) -> bool
+  let is_cut_after : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (w : u32) -> bool
+    ensures result = cut_after c k l n f b x w
   (** The rule for value v, the address that operation o gives. *)
   let spec placed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   let is_placed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
@@ -226,7 +243,7 @@ let spec on_from (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : 
 = let m = arg_of l (b.term + w) 1 in
   let t = arg_of l (b.term + m) 0 in
   let z = bytes c k l (b.value + x) in
-  z <> 0 && breadth c l b w >= 80 && of_two c l b w 42 p m &&
+  z <> 0 && breadth c l b w >= 68 && of_two c l b w 42 p m &&
   (if z = 1 then inside c k l n f b x r m
    else of_two c l b m 58 t (arg_of l (b.term + m) 1) && exactly c l b (arg_of l (b.term + m) 1) z && inside c k l n f b x r t)
 
@@ -239,7 +256,7 @@ with on_from
   let t = nth_arg l (tb + m) 0 in
   let e = nth_arg l (tb + m) 1 in
   let z = the_bytes c k l (vb + x) in
-  z <> 0 && the_breadth c l b w >= 80 && is_of_two c l b w 42 p m &&
+  z <> 0 && the_breadth c l b w >= 68 && is_of_two c l b w 42 p m &&
   (if z = 1 then is_inside c k l n f b x r m
    else is_of_two c l b m 58 t e && is_exactly c l b e z && is_inside c k l n f b x r t)
 
@@ -278,24 +295,69 @@ with starts
   is_owned c l n b p (2 * vb + 2 * ob + 1 + 2 * a') && is_sole c k f b o 223 1 a &&
   (if w = p then x = r else is_on_from c k l n f b x r p w)
 
-let spec placed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
-= let x = operand k o 0 in
-  let r = root c k n b x 9 in
-  let w = term_at k b v in
+let spec addressed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (w : u32) : bool @opaque
+= let r = root c k n b x 9 in
   let p = arg_of l (b.term + w) 0 in
-  sole c k f b o 223 1 v && flag n.size (b.value + v) = 65 &&
-  (starts c k l n f b x w || on_from c k l n f b x r p w && starts c k l n f b r p)
+  starts c k l n f b x w || on_from c k l n f b x r p w && starts c k l n f b r p
+
+let is_addressed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (w : u32) : bool
+  ensures result = addressed c k l n f b x w
+with addressed
+= let tb : usize = b.term in
+  let p = nth_arg l (tb + w) 0 in
+  does_start c k l n f b x w || (let r = the_root c k n b x 9 in is_on_from c k l n f b x r p w && does_start c k l n f b r p)
+
+let spec cut_at (c : core) (k : code) (l : logic) (b : base) (x : u32) (w : u32) : u32 @opaque
+= let m = arg_of l (b.term + w) 1 in
+  arg_of l (b.term + (if bytes c k l (b.value + x) = 1 then m else arg_of l (b.term + m) 0)) 0
+
+let the_cut_at (c : core) (k : code) (l : logic) (b : base) (x : u32) (w : u32) : u32
+  ensures result = cut_at c k l b x w
+with cut_at
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let m = nth_arg l (tb + w) 1 in
+  nth_arg l (tb + (if the_bytes c k l (vb + x) = 1 then m else nth_arg l (tb + m) 0)) 0
+
+(* Term w is p and the bytes of the elements that t counts, and no more. *)
+let spec past (c : core) (k : code) (l : logic) (b : base) (x : u32) (p : u32) (t : u32) (w : u32) : bool @opaque
+= let m = arg_of l (b.term + w) 1 in
+  let z = bytes c k l (b.value + x) in
+  let y = if z = 1 then m else arg_of l (b.term + m) 0 in
+  let e = arg_of l (b.term + y) 1 in
+  z <> 0 && breadth c l b w >= 68 && of_two c l b w 42 p m && (z = 1 || of_two c l b m 58 y (arg_of l (b.term + m) 1) && exactly c l b (arg_of l (b.term + m) 1) z) &&
+  of_two c l b y 42 t e && zero c l b e
+
+let is_past (c : core) (k : code) (l : logic) (b : base) (x : u32) (p : u32) (t : u32) (w : u32) : bool
+  ensures result = past c k l b x p t w
+with past
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let m = nth_arg l (tb + w) 1 in
+  let z = the_bytes c k l (vb + x) in
+  let y = if z = 1 then m else nth_arg l (tb + m) 0 in
+  let e = nth_arg l (tb + y) 1 in
+  z <> 0 && the_breadth c l b w >= 68 && is_of_two c l b w 42 p m && (z = 1 || is_of_two c l b m 58 y (nth_arg l (tb + m) 1) && is_exactly c l b (nth_arg l (tb + m) 1) z) &&
+  is_of_two c l b y 42 t e && is_zero c l b e
+
+let spec cut_after (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (w : u32) : bool @opaque
+= let p = arg_of l (b.term + w) 0 in
+  past c k l b x p (cut_at c k l b x w) w && addressed c k l n f b x p
+
+let is_cut_after (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (w : u32) : bool
+  ensures result = cut_after c k l n f b x w
+with cut_after
+= let tb : usize = b.term in
+  let p = nth_arg l (tb + w) 0 in
+  is_past c k l b x p (the_cut_at c k l b x w) w && is_addressed c k l n f b x p
+
+let spec placed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
+= sole c k f b o 223 1 v && flag n.size (b.value + v) = 65 && addressed c k l n f b (operand k o 0) (term_at k b v)
 
 let is_placed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
 with placed
-= let tb : usize = b.term in
-  let vb : usize = b.value in
-  let x = the_operand k o 0 in
-  let r = the_root c k n b x 9 in
-  let w = the_term k b v in
-  let p = nth_arg l (tb + w) 0 in
-  is_sole c k f b o 223 1 v && mark n.size (vb + v) = 65 &&
-  (does_start c k l n f b x w || is_on_from c k l n f b x r p w && does_start c k l n f b r p)
+= let vb : usize = b.value in
+  is_sole c k f b o 223 1 v && mark n.size (vb + v) = 65 && is_addressed c k l n f b (the_operand k o 0) (the_term k b v)
 
 let rec spec source (c : core) (k : code) (n : notes) (b : base) (v : u32) (d : u8) : u32 @opaque
   decreases d
@@ -320,7 +382,7 @@ let spec fits (c : core) (l : logic) (b : base) (w : u32) (s : u32) (n : u32) (z
   let m = arg_of l (b.term + e) 1 in
   let y = arg_of l (b.term + m) 1 in
   z <> 0 && of_two c l b w 30 e (arg_of l (b.term + w) 1) && exactly c l b (arg_of l (b.term + w) 1) (max u64) &&
-  of_two c l b e 42 s m && of_two c l b m 58 n y && exactly c l b y z && breadth c l b e >= 80
+  of_two c l b e 42 s m && of_two c l b m 58 n y && exactly c l b y z && breadth c l b e >= 68
 
 let does_fit (c : core) (l : logic) (b : base) (w : u32) (s : u32) (n : u32) (z : u8) : bool
   ensures result = fits c l b w s n z
@@ -331,7 +393,7 @@ with fits
   let m = nth_arg l (tb + e) 1 in
   let y = nth_arg l (tb + m) 1 in
   z <> 0 && is_of_two c l b w 30 e t && is_exactly c l b t (max u64) &&
-  is_of_two c l b e 42 s m && is_of_two c l b m 58 n y && is_exactly c l b y z && the_breadth c l b e >= 80
+  is_of_two c l b e 42 s m && is_of_two c l b m 58 n y && is_exactly c l b y z && the_breadth c l b e >= 68
 
 let spec straight (c : core) (k : code) (l : logic) (n : notes) (b : base) (w : u32) (a : u32) (r : u32) (s : u32) (z : u8) : bool @opaque
 = let i = arg_of l (b.term + w) 0 in
@@ -368,14 +430,14 @@ with begun
 
 let spec topped (c : core) (l : logic) (b : base) (w : u32) (s : u32) : bool @opaque
 = let t = arg_of l (b.term + w) 1 in
-  of_two c l b w 30 s t && exactly c l b t (max u64) && breadth c l b s >= 80
+  of_two c l b w 30 s t && exactly c l b t (max u64) && breadth c l b s >= 68
 
 let is_topped (c : core) (l : logic) (b : base) (w : u32) (s : u32) : bool
   ensures result = topped c l b w s
 with topped
 = let tb : usize = b.term in
   let t = nth_arg l (tb + w) 1 in
-  is_of_two c l b w 30 s t && is_exactly c l b t (max u64) && the_breadth c l b s >= 80
+  is_of_two c l b w 30 s t && is_exactly c l b t (max u64) && the_breadth c l b s >= 68
 
 let spec power (c : core) (l : logic) (b : base) (m : u32) (z : u32) : bool @opaque
 = exactly c l b m 1 && exactly c l b z 2 || exactly c l b m 3 && exactly c l b z 4 || exactly c l b m 7 && exactly c l b z 8
@@ -396,7 +458,7 @@ let spec evened (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : us
   of_two c l b q 27 g (arg_of l (b.term + q) 1) && zero c l b (arg_of l (b.term + q) 1) && of_two c l b g 46 t (arg_of l (b.term + g) 1) &&
   means c.class c.oname o = 5 && has k o 1 && known n b e &&
   of_two c l b d 27 h (arg_of l (b.term + d) 1) && zero c l b (arg_of l (b.term + d) 1) && of_two c l b h 44 t (arg_of l (b.term + h) 1) &&
-  power c l b (arg_of l (b.term + g) 1) (arg_of l (b.term + h) 1) && breadth c l b t >= 80
+  power c l b (arg_of l (b.term + g) 1) (arg_of l (b.term + h) 1) && breadth c l b t >= 68
 
 let is_evened (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (y : u32) : bool
   ensures result = evened c k l n b o w y
@@ -416,7 +478,7 @@ with evened
   is_of_two c l b q 27 g i && is_zero c l b i && is_of_two c l b g 46 t m &&
   meaning c.class c.oname o = 5 && does_have k o 1 && is_known n b e &&
   is_of_two c l b d 27 h j && is_zero c l b j && is_of_two c l b h 44 t z &&
-  is_power c l b m z && the_breadth c l b t >= 80
+  is_power c l b m z && the_breadth c l b t >= 68
 
 let spec viewed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = let o = maker n b v in
@@ -451,7 +513,7 @@ let spec leaves (c : core) (k : code) (l : logic) (b : base) (w : u32) (y : u32)
   let g = arg_of l (b.term + d) 0 in
   let m = arg_of l (b.term + d) 1 in
   of_two c l b w 30 (term_at k b y) d && of_two c l b d 42 g m && exactly c l b g (max u64) &&
-  of_one c l b m 43 (term_at k b z) && breadth c l b d >= 80
+  of_one c l b m 43 (term_at k b z) && breadth c l b d >= 68
 
 let does_leave (c : core) (k : code) (l : logic) (b : base) (w : u32) (y : u32) (z : u32) : bool
   ensures result = leaves c k l b w y z
@@ -461,7 +523,7 @@ with leaves
   let g = nth_arg l (tb + d) 0 in
   let m = nth_arg l (tb + d) 1 in
   is_of_two c l b w 30 (the_term k b y) d && is_of_two c l b d 42 g m && is_exactly c l b g (max u64) &&
-  is_of_one c l b m 43 (the_term k b z) && the_breadth c l b d >= 80
+  is_of_one c l b m 43 (the_term k b z) && the_breadth c l b d >= 68
 
 let spec adder (k : code) (n : notes) (b : base) (o : usize) : usize = maker n b (operand k o 0)
 

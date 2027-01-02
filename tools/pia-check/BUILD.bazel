@@ -445,6 +445,7 @@ pia_library(
         ":names",
         ":parts",
         ":recalled",
+        ":starts",
         ":terms",
         ":typed",
         ":values",
@@ -1761,6 +1762,7 @@ sh_test(
         "$(rootpath testdata/kept_rows.pia)",
         "$(rootpath testdata/put_last.pia)",
         "$(rootpath testdata/held_slices.pia)",
+        "$(rootpath testdata/places.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1802,6 +1804,7 @@ sh_test(
         "testdata/kept_rows.pia",
         "testdata/put_last.pia",
         "testdata/held_slices.pia",
+        "testdata/places.pia",
         "testdata/remainders.pia",
         "testdata/given_slice.pia",
         "testdata/shift_kept.pia",

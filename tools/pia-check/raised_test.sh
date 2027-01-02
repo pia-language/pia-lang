@@ -122,6 +122,7 @@ passed_rows=${116}
 kept_rows=${117}
 put_last=${118}
 held_slices=${119}
+places=${120}
 
 asks() {
   said "$1" "$line"
@@ -2276,6 +2277,28 @@ if turn; then
 !pia.slice/!pia.slicf/10
 pia.load/pia.loab/5
 pia.address/pia.addresz/3
+END
+fi
+
+# Calls with a part of a buffer, or a part of a part, of functions that ask where
+# the buffer they are given starts, and where each part of it does.
+if turn; then
+  core=$tmp/places.core
+  "$piac" --verify --no-lint --core-file="$core" "$places" >/dev/null ||
+    fail "piac, on places"
+  expect 0 "$core" "17 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    [ "$(asks "$tmp/bad.core")" = "$n" ] || fail "places, $from as $to"
+  done <<'END'
+pia.address/pia.addresz/13
+pia.slice/pia.slicf/7
+pia.from_index/pia.from_indey/12
+bv.add/bv.ade/8
+bv.mul/bv.muk/10
 END
 fi
 echo PASS
