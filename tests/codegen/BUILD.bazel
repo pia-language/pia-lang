@@ -108,7 +108,7 @@ cc_test(
 # read by a compiled program.
 genrule(
     name = "record_rows_obj",
-    srcs = ["record_rows_run.pia", "rows_in_memory_run.pia"],
+    srcs = ["record_rows_run.pia"],
     outs = ["record_rows.o"],
     cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
     target_compatible_with = PIA_TARGETS,
