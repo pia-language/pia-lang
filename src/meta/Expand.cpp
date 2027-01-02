@@ -1975,6 +1975,10 @@ struct Builder {
         out.push_back(within(e, sequence(std::move(inner), e.loc)));
       return;
     }
+    if (e.kind == NodeKind::Quantifier) {
+      quantified(e, 0, out);
+      return;
+    }
     if (e.kind == NodeKind::Index && e.kids[0]->kind == NodeKind::Name &&
         e.kids[0]->text == xs && e.kids[1]->kind != NodeKind::Range) {
       NodePtr a = makeNode(NodeKind::Assert, e.loc);
@@ -1987,6 +1991,69 @@ struct Builder {
     for (const NodePtr &k : e.kids)
       if (k)
         collect(*k, out);
+  }
+
+  // Whether the proof step `n` calls a lemma.
+  static bool hasCall(const Node &n) {
+    if (n.kind == NodeKind::Apply && n.kids[0]->kind == NodeKind::Name &&
+        n.kids[0]->text.ends_with("'frame"))
+      return true;
+    return std::any_of(n.kids.begin(), n.kids.end(),
+                       [](const NodePtr &k) { return k && hasCall(*k); });
+  }
+
+  // `forall (k in a .. b). p` from its binder `at` on: a loop over k that
+  // proves p the same of both buffers for one k after another, since a lemma
+  // call cannot stand under a binder.
+  void quantified(const Node &e, size_t at, std::vector<NodePtr> &out) {
+    if (at + 1 == e.kids.size()) {
+      collect(*e.kids.back(), out);
+      return;
+    }
+    const Node &binder = *e.kids[at];
+    std::vector<NodePtr> inner;
+    quantified(e, at + 1, inner);
+    // Elements read under a binder need no help: the solver has that the
+    // buffers agree at every index.
+    if (std::none_of(inner.begin(), inner.end(),
+                     [](const NodePtr &n) { return hasCall(*n); }))
+      return;
+    if (binder.kind != NodeKind::RangeBinder) {
+      diags.error(binder.loc,
+                  cat("a spec function that says what it reads must give '",
+                      binder.text, "' a range, as in '", binder.text,
+                      " in 0 .. n', where what it quantifies reads '", xs,
+                      "'"));
+      ok = false;
+      return;
+    }
+    const Node &range = *binder.kids[0];
+    collect(range, out);
+    // For each k before this one, p is the same for all of the binders inside.
+    const std::string before = cat(binder.text, "'before");
+    NodePtr done = makeNode(NodeKind::RangeBinder, e.loc, before);
+    NodePtr upTo = makeNode(NodeKind::Range, e.loc);
+    upTo->add(clone(*range.kids[0]));
+    upTo->add(name(binder.text, e.loc));
+    done->add(std::move(upTo));
+    NodePtr same = makeNode(NodeKind::Quantifier, e.loc, "forall");
+    same->add(std::move(done));
+    for (size_t k = at + 1; k + 1 < e.kids.size(); ++k)
+      same->add(renamed(*e.kids[k], binder.text, before));
+    NodePtr one = renamed(*e.kids.back(), binder.text, before);
+    NodePtr other = renamed(*one, xs, ys);
+    same->add(binary("=", std::move(one), std::move(other), e.loc));
+    NodePtr invariant = makeNode(NodeKind::Invariant, e.loc);
+    invariant->add(std::move(same));
+    NodePtr annots = makeNode(NodeKind::LoopAnnots, e.loc);
+    annots->add(std::move(invariant));
+    NodePtr loop = makeNode(NodeKind::For, e.loc);
+    loop->add(makeNode(NodeKind::PVar, e.loc, binder.text));
+    loop->add(clone(range));
+    loop->add(makeNode(NodeKind::None, e.loc));
+    loop->add(std::move(annots));
+    loop->add(sequence(std::move(inner), e.loc));
+    out.push_back(std::move(loop));
   }
 
   NodePtr body(const Node &e) {
