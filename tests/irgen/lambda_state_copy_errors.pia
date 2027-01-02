@@ -1,0 +1,21 @@
+(* What a lambda may not do with a copy of a module state (#2590).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let st : mutable u8 = 3
+let row : mutable [u8; 2] = [3; 4]
+
+let app (f : u8 -> u8) : u8 = f 1
+let get () : u8 = st
+
+(* CHECK: lambda_state_copy_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'row' is a [u8; 2], which cannot be copied into a lambda; borrow it, as in '[borrowed row]'
+*)
+let array () : u8 = app (let [row] (x : u8) : u8 => row.[0])
+
+(* CHECK: lambda_state_copy_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'get' uses 'st', which is copied into this lambda; capture it as '[borrowed st]' to call it
+*)
+let calls () : u8 = app (let [st] (x : u8) : u8 => get ())
+
+(* CHECK: lambda_state_copy_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'st' is copied into this lambda, so it cannot assign it; capture it as '[inout st]' to write it
+*)
+let writes () : u8 = app (let [st] (x : u8) : u8 => st <- x; 1)

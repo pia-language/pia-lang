@@ -1,0 +1,63 @@
+(* What a function may only read stays so in a `mutable` record of its own
+   (#2594).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let view = type { at : [u8]; n : u8 }
+
+let set (x : inout mutable [u8]) : unit
+  requires len x > 0
+= x.[0] <- 4
+
+(* CHECK: record_read_only_errors.pia:[[@LINE+6]]:3: error: this holds a slice of 'p', which this function borrows read-only, so it cannot be written through; take 'p' 'borrowed mutable'
+*)
+let sliced (p : [u8]) : unit
+  requires len p = 2
+= let y : mutable view = { at = p; n = 1 } in
+  let s : mutable = y.at in
+  s.[0] <- 4
+
+(* CHECK: record_read_only_errors.pia:[[@LINE+5]]:3: error: this holds a slice of 'p'
+*)
+let direct (p : [u8]) : unit
+  requires len p = 2
+= let y : mutable view = { at = p.[0 .. 2]; n = 1 } in
+  y.at.[0] <- 4
+
+(* CHECK: record_read_only_errors.pia:[[@LINE+5]]:7: error: this holds a slice of 'p'
+*)
+let called (p : [u8]) : unit
+  requires len p = 2
+= let y : mutable view = { at = p; n = 1 } in
+  set y.at
+
+(* CHECK: record_read_only_errors.pia:[[@LINE+4]]:3: error: this holds a slice of 'p'
+*)
+let array (p : [u8; 2]) : unit =
+  let y : mutable view = { at = p; n = 1 } in
+  y.at.[0] <- 4
+
+(* CHECK: record_read_only_errors.pia:[[@LINE+7]]:3: error: this holds a slice of 'p'
+*)
+let assigned (p : [u8]) (q : inout mutable [u8]) : unit
+  requires len p = 2
+  requires len q = 2
+= let y : mutable view = { at = q; n = 1 } in
+  y <- { at = p; n = 1 };
+  y.at.[0] <- 4
+
+(* CHECK: record_read_only_errors.pia:[[@LINE+5]]:3: error: this holds a slice of constant data, which cannot be written; copy it into a 'mutable' local first
+*)
+let constant () : unit =
+  let x : [u8; 2] = [7; 2] in
+  let y : mutable view = { at = x; n = 1 } in
+  y.at.[0] <- 4
+
+(* A slice of an element's array is one of a copy, so writing it would be lost
+   (#2589).
+   CHECK: record_read_only_errors.pia:[[@LINE+5]]:3: error: cannot write to 's': it is a slice of a copy, since reading an element copies it; write the element itself, as in 'xs.[i].a.[j] <- v'
+*)
+let element () : unit =
+  let x : mutable [[u8; 2]; 2] = [[1; 2]; [3; 4]] in
+  let s : mutable = x.[1].[0 .. 1] in
+  s.[0] <- 9

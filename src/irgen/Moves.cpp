@@ -991,7 +991,9 @@ bool Gen::captureSides(const Node &lam, const Captures &caps) {
   if (sides_.empty() || ghost_ || contract_)
     return true;
   return llvm::all_of(caps, [&](const Capture &c) {
-    return handSides(lam, c.binding->value, c.binding->type, "captures");
+    // A copied state holds no side: one with a side is not copied.
+    return c.copied ||
+           handSides(lam, c.binding->value, c.binding->type, "captures");
   });
 }
 
