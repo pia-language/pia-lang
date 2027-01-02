@@ -274,9 +274,12 @@ class Program:
         if r < .3 or not s.places(scope, None, True):
             t = s.type(); w = s.r.random() < .7; a, f = (s.fresh if w else s.expr)(t, scope); n = s.name("x")
             scope[n] = (t, w)
+            if w and t[0] == "rec" and s.arrays(t) and "constant array in a local record" in s.known:    # right once it is assigned
+                return f"let {n} : mutable {s.show(t)} = {a} in\n  ({n} <- {a})", False, lambda e: e.__setitem__(n, f(e))
             return f"let {n} : {'mutable ' if w else ''}{s.show(t)} = {a}", True, lambda e: e.__setitem__(n, f(e))
         if r < .36 and "slices" in s.features:
             ps = [(src, t, g) for src, t, g, _ in s.places(scope) if scope[src.split(".")[0]][1] and src.split(".")[0] not in s.states_of and isinstance(t, tuple) and t[0] == "arr"]
+            if "slice in a local array of records" in s.known: ps = [p for p in ps if ".[" not in p[0] or s.roots.get(p[0].split(".")[0], "local") != "local"]
             if ps:
                 src, t, g = s.r.choice(ps); s.lent.add(src.split(".")[0]); a = s.r.randrange(t[2]); b = s.r.randint(a + 1, t[2]); n = s.name("s"); scope[n] = (("slice", t[1], b - a), True)
                 return f"let {n} : mutable = {src}.[{a} .. {b}]", True, lambda e: e.__setitem__(n, View(g(e).cells, g(e).at + a, b - a))
@@ -333,6 +336,7 @@ class Program:
         ls, run = s.stmts(scope, s.r.randint(0, 3)); gives = "unit" if writes else s.type()
         a, f = ("()", lambda e: None) if writes else s.expr(gives, scope)
         unfolds = s.exact and not writes and all(isinstance(t, str) for _, t, _ in ps) and isinstance(gives, str) and not s.states
+        unfolds = unfolds and "[" not in s.join(ls, a)    # callers see into a helper only when it computes on scalars
         s.exact = keep
         twin = ""; plain = unfolds and not ls and s.calls_made == made and "contracts" in s.features
         sig = " ".join(f"({p} : {'inout mutable ' if w else ''}{s.show(t)})" for p, t, w in ps)

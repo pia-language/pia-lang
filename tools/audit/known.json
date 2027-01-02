@@ -1,5 +1,7 @@
 {
   "local record array element": 2589,
+  "slice in a local array of records": 2589,
   "write beside a slice": 2588,
+  "constant array in a local record": 2595,
   "capture a state": 2590
 }
