@@ -1,0 +1,33 @@
+(* A slice read from a slice of slices and passed on: a call asks of it what the
+   caller was asked, its length too. A module's own state is such a buffer when
+   what it holds has slices. *)
+let spec sound (a : u64) (b : [u8]) : bool = a <= 9 && len b < 100
+
+let first (x : u64) (b : [[u8]]) : unit
+  requires len b = 2 && sound x b.[1]
+= ()
+
+let second (x : u64) (b : [[u8]]) : unit
+  requires len b = 2 && sound x b.[1]
+= first x b
+
+let heap = type { lo : u64; xs : [u8] } @linear
+
+let pool : mutable heap
+  invariant sound pool.lo pool.xs
+= { lo = 1; xs = [] }
+
+let calm () : unit = pool.lo <- 2
+
+let peek (x : u64) : u64 = calm (); x
+
+(* A call that is given more than 40 things. *)
+let spec many (a0 : u8) (a1 : u8) (a2 : u8) (a3 : u8) (a4 : u8) (a5 : u8) (a6 : u8) (a7 : u8) (a8 : u8) (a9 : u8) (b0 : u8) (b1 : u8) (b2 : u8) (b3 : u8) (b4 : u8) (b5 : u8) (b6 : u8) (b7 : u8) (b8 : u8) (b9 : u8) (c0 : u8) (c1 : u8) (c2 : u8) (c3 : u8) (c4 : u8) (c5 : u8) (c6 : u8) (c7 : u8) (c8 : u8) (c9 : u8) (d0 : u8) (d1 : u8) (d2 : u8) (d3 : u8) (d4 : u8) (d5 : u8) (d6 : u8) (d7 : u8) (d8 : u8) (d9 : u8) (e0 : u8) (e1 : u8) : bool = a0 <= e1
+
+let ask (x : u8) (y : u8) : unit
+  requires many x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x y
+= ()
+
+let pass (x : u8) (y : u8) : unit
+  requires many x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x y
+= ask x y

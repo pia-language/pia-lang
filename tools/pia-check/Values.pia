@@ -2023,6 +2023,11 @@ let the_base (c : core) (k : code) (l : logic) (by : [u32]) (since : [u32]) (b :
 = if the_top c l b w <> 42 then v
   else the_root c k { size = []; long = []; by = by; own = []; one = []; two = []; since = since; held = []; still = []; fine = []; inner = [] } b y v
 
+(* Term t is of nothing, as a literal is, so it reads no array: what stands
+   where its first operand would be is another term's. *)
+let takes_none (l : logic) (t : usize) : bool
+= row l.aend t <= from_row l.aend t
+
 (* What `find` works out of value v, which operation i makes, or is a
    parameter when i is 0, being 1 more. *)
 let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (held : inout mutable [u32]) (f : usize) (i : u32) (some : u32) (v : u32) (least : u64) : unit
@@ -2041,11 +2046,11 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     else if i = 0 then ()
     else if meaning c.class c.oname o = 104 && meaning c.class k.types at <> 109 && meaning c.class k.types at <> 202 then ()
     else if meaning c.class c.oname o = 104 then (
-      give_then c k l b (the_slots k (the_day k f b)) by one two since own held still (the_base c k l by since b (the_slots k (the_day k f b)) (the_operand k o (if does_have k o 3 then 2 else 0)) (nth_arg l (tb + the_long k b v) 1)) (row since o) (nth_arg l (tb + the_long k b v) 0) least;
+      if takes_none l (tb + the_long k b v) then () else give_then c k l b (the_slots k (the_day k f b)) by one two since own held still (the_base c k l by since b (the_slots k (the_day k f b)) (the_operand k o (if does_have k o 3 then 2 else 0)) (nth_arg l (tb + the_long k b v) 1)) (row since o) (nth_arg l (tb + the_long k b v) 0) least;
       if is_lodged c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 143 || meaning c.class c.oname o = 207 then (if is_outright c k l f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 115 then (
-      give_then c k l b (the_slots k (the_day k f b)) by one two since own held still (the_entry k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v) 0 (nth_arg l (tb + the_long k b v) 0) least;
+      if takes_none l (tb + the_long k b v) then () else give_then c k l b (the_slots k (the_day k f b)) by one two since own held still (the_entry k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v) 0 (nth_arg l (tb + the_long k b v) 0) least;
       if is_former c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v || is_entered_long c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b v then put long at 1 else ())
     else if meaning c.class c.oname o = 8 then (if is_as_lent c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 211 then (if is_dealt c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
@@ -2058,9 +2063,9 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
   if row k.said at = 0 then ()
   else (
     let q : u8 = if i = 0 then 0 else meaning c.class c.oname o in
-    (if some <> 1 || q <> 104 then ()
+    (if some <> 1 || q <> 104 || takes_none l (tb + the_term k b v) then ()
      else give_then c k l b (the_day k f b) by one two since own held still (the_base c k l by since b (the_day k f b) (the_operand k o 0) (nth_arg l (tb + the_term k b v) 1)) (row since o) (nth_arg l (tb + the_term k b v) 0) least);
-    (if some <> 1 || q <> 115 || the_operand k o 0 < row k.takes f then ()
+    (if some <> 1 || q <> 115 || the_operand k o 0 < row k.takes f || takes_none l (tb + the_term k b v) then ()
      else if the_top c l b (the_term k b v) = 41 then give_recalled c k l b (the_day k f b) by one two since own held still (the_maker { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 0)) (the_term k b v) least
      else give_then c k l b (the_day k f b) by one two since own held still (the_entry k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v) 0 (nth_arg l (tb + the_term k b v) 0) least);
     \ Where a part of a buffer starts names where the buffer does.

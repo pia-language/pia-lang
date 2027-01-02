@@ -152,6 +152,9 @@ interface Asked = sig
   let spec held_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
   let is_held_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
     ensures result = held_there c k l n g b s p v w
+  (** Slice v is one that the code loaded from a buffer of them, and z how long
+      that one's slice is at the same index, where it was loaded. *)
+  let spec row_long : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (z : u32) -> bool
   let spec length_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (z : u32) -> bool
   let is_length_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (z : u32) -> bool
     ensures result = length_there c k l n g b s v z
@@ -965,9 +968,20 @@ let spec slotted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : 
   finds c k l n b (day_of k f b) (operand k o 1) (arg_of l (b.term + u) 1) (term_at k b (operand k o 2)) &&
   beside_there c k l n f b (at_home o) o (holder c k l n b (day_of k f b) (operand k o 1) (arg_of l (b.term + u) 1) (term_at k b (operand k o 2))) (arg_of l (b.term + u) 0)
 
+(* Slice v is one that the code loaded from a buffer of them, and z how long
+   that one's slice is at the same index, where it was loaded. *)
+let spec row_long (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (z : u32) : bool @opaque
+= let m = giver c k l n g v in
+  let q = means c.class k.types ((home c k l g).value + v) in
+  is_giver c k l n g v && means c.class c.oname m = 104 && has k m 2 && (q = 109 || q = 202) &&
+  of_two c l b z 37 (arg_of l (b.term + z) 0) (arg_of l (b.term + z) 1) &&
+  index_as c k l n g b (here k n g b s m) (operand k m 1) (arg_of l (b.term + z) 1) &&
+  beside_there c k l n g b s m (operand k m 0) (arg_of l (b.term + z) 0)
+
 let spec length_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (z : u32) : bool @opaque
 = given_long k n b s v z <> 0 ||
-  from_old c k l n g s v && given_long k n b (on_entry k g b s) (operand k (maker n (home c k l g) v) 0) z <> 0 || cut_long c k l n g b s v z || dealt_long c k l n g b s v z
+  from_old c k l n g s v && given_long k n b (on_entry k g b s) (operand k (maker n (home c k l g) v) 0) z <> 0 || cut_long c k l n g b s v z || dealt_long c k l n g b s v z ||
+  row_long c k l n g b s v z
 
 let spec handed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) (z : u32) : bool @opaque
 = held_there c k l n g b s p v w && length_there c k l n g b s v z
@@ -1359,11 +1373,11 @@ let spec wants (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
 = let g : usize = if get n.one o = 0 then 0 else get n.one o - 1 in
   get n.one o <> 0 && g < len c.fname && get c.fname g = get c.callee o && has k o (get k.takes g) &&
   exists (p in 0 .. len c.oname). asks_nth c k l 1 g p j && has k p 1 && image c k l n g b (at_call k g o (get n.since o) (day_of k f b)) (operand k p 0)
-    (bared c k l n g b (at_call k g o (get n.since o) (day_of k f b)) (start c.fend g) p w 40) 0 0 40 = 250
+    (bared c k l n g b (at_call k g o (get n.since o) (day_of k f b)) (start c.fend g) p w 40) 0 0 200 = 250
 
 let spec says (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool @opaque
 = get k.uend o > start k.uend o &&
-  image c k l n f b (at_home o) (operand k o 0) (bared c k l n f b (at_home o) (start c.fend f) o z 40) 0 0 40 = 250
+  image c k l n f b (at_home o) (operand k o 0) (bared c k l n f b (at_home o) (start c.fend f) o z 40) 0 0 200 = 250
 
 let spec at_loop (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (later : bool) : place @opaque
 = let o : usize = b.op + j in
@@ -1389,7 +1403,7 @@ let spec keeps (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
   means c.class c.oname (b.op + i) = 3 && has k (b.op + i) 1 && p <> 0 &&
   has_place c k n f b j (at_loop c k n f b j later) &&
   image c k l n f b (at_loop c k n f b j later) (operand k (b.op + i) 0)
-    (bared c k l n f b (at_loop c k n f b j later) (b.op + j) (b.op + i) z 40) 0 0 40 = 250
+    (bared c k l n f b (at_loop c k n f b j later) (b.op + j) (b.op + i) z 40) 0 0 200 = 250
 
 (* How many conditions `bared` takes off term t. *)
 let rec spec layers (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (t : u32) (d : u8) : u8 @opaque
@@ -1419,7 +1433,7 @@ let spec lowers (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   let y = arg_of l (b.term + z) 1 in
   means c.class c.oname (b.op + i) = 4 && has k (b.op + i) 1 && p <> 0 && falls c k l n b v z &&
   has_place c k n f b j (at_loop c k n f b j true) &&
-  image c k l n f b (at_loop c k n f b j true) v (arg_of l (b.term + y) 0) 0 0 40 <> 0
+  image c k l n f b (at_loop c k n f b j true) v (arg_of l (b.term + y) 0) 0 0 200 <> 0
 
 let spec shrinks (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool @opaque
 = let g : usize = if get n.one o = 0 then 0 else get n.one o - 1 in
@@ -1428,7 +1442,7 @@ let spec shrinks (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : 
   get n.one o <> 0 && g < len c.fname && get c.fname g = get c.callee o && has k o (get k.takes g) &&
   exists (m in 0 .. len c.oname) (p in 0 .. len c.oname).
     asks_nth c k l 4 f m 0 && has k m 1 && asks_nth c k l 4 g p 0 && has k p 1 &&
-    falls c k l n b (operand k m 0) z && image c k l n g b (at_call k g o (get n.since o) (day_of k f b)) (operand k p 0) (arg_of l (b.term + y) 0) 0 0 40 <> 0
+    falls c k l n b (operand k m 0) z && image c k l n g b (at_call k g o (get n.since o) (day_of k f b)) (operand k p 0) (arg_of l (b.term + y) 0) 0 0 200 <> 0
 
 let spec weighed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (x : u32) (y : u32) : bool @opaque
 = means c.class c.oname p = 212 && start c.fend f <= p && p < get c.fend f && get k.gives p = 1 && operand k p 0 = v && v < get k.takes f && gauged c k l n b p x &&
@@ -2033,11 +2047,26 @@ with slotted
   is_of_two c l b w 27 u e && is_zero c l b e && is_of_two c l b u 37 y h && does_find c k l n b (the_day k f b) v h (the_term k b x) &&
   is_beside_there c k l n f b { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } o (the_holder c k l n b (the_day k f b) v h (the_term k b x)) y
 
+let is_row_long (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (z : u32) : bool
+  ensures result = row_long c k l n g b s v z
+with row_long
+= if has_giver c k l n g v = false then false
+  else (
+    let m = the_giver c k l n g v in
+    let vb : usize = from_row k.vend g in
+    let tb : usize = b.term in
+    let q = meaning c.class k.types (vb + v) in
+    let u = nth_arg l (tb + z) 0 in
+    let i = nth_arg l (tb + z) 1 in
+    meaning c.class c.oname m = 104 && does_have k m 2 && (q = 109 || q = 202) && is_of_two c l b z 37 u i &&
+    is_index_as c k l n g b (the_here k n g b s m) (the_operand k m 1) i && is_beside_there c k l n g b s m (the_operand k m 0) u)
+
 let is_length_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (z : u32) : bool
   ensures result = length_there c k l n g b s v z
 with length_there
 = is_given_long k n b s v z <> 0 ||
-  is_from_old c k l n g s v && is_given_long k n b (the_entry k g b s) (the_old c k l n g v) z <> 0 || is_cut_long c k l n g b s v z || is_dealt_long c k l n g b s v z
+  is_from_old c k l n g s v && is_given_long k n b (the_entry k g b s) (the_old c k l n g v) z <> 0 || is_cut_long c k l n g b s v z || is_dealt_long c k l n g b s v z ||
+  is_row_long c k l n g b s v z
 
 let is_handed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) (z : u32) : bool
   ensures result = handed c k l n g b s p v w z
@@ -2701,45 +2730,45 @@ with wants
         let to = row k.takes g in
         let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
         does_have k p 1 &&
-        find_image c k l n g b s (the_operand k p 0) (the_bared c k l n g b s (from_row c.fend g) p w 40) 0 0 40 = 250)))
+        find_image c k l n g b s (the_operand k p 0) (the_bared c k l n g b s (from_row c.fend g) p w 40) 0 0 200 = 250)))
 
 let spec tells (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool @opaque
-= image c k l n f b (at_home o) x w 0 0 40 <> 0
+= image c k l n f b (at_home o) x w 0 0 200 <> 0
 
 let does_tell (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool
 with tells
 = let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-  find_image c k l n f b s x w 0 0 40 <> 0
+  find_image c k l n f b s x w 0 0 200 <> 0
 
 let spec at_entry (p : u32) : place
 = { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec made_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (x : u32) (w : u32) : bool @opaque
-= image c k l n g b (at_entry (get k.takes g)) x w 0 0 40 <> 0
+= image c k l n g b (at_entry (get k.takes g)) x w 0 0 200 <> 0
 
 let is_made_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (x : u32) (w : u32) : bool
 with made_of
 = let p = row k.takes g in
   let s : place = { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-  find_image c k l n g b s x w 0 0 40 <> 0
+  find_image c k l n g b s x w 0 0 200 <> 0
 
 let spec at_dawn (k : code) (g : usize) (b : base) : place
 = let p = get k.takes g in
   { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = day_of k g b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec made_then (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (x : u32) (w : u32) : bool @opaque
-= image c k l n g b (at_dawn k g b) x w 0 0 40 <> 0
+= image c k l n g b (at_dawn k g b) x w 0 0 200 <> 0
 
 let is_made_then (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (x : u32) (w : u32) : bool
 with made_then
 = let p = row k.takes g in
   let s : place = { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = the_day k g b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-  find_image c k l n g b s x w 0 0 40 <> 0
+  find_image c k l n g b s x w 0 0 200 <> 0
 
 let does_say (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool
 with says
 = let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-  row k.uend o > from_row k.uend o && find_image c k l n f b s (the_operand k o 0) (the_bared c k l n f b s (from_row c.fend f) o z 40) 0 0 40 = 250
+  row k.uend o > from_row k.uend o && find_image c k l n f b s (the_operand k o 0) (the_bared c k l n f b s (from_row c.fend f) o z 40) 0 0 200 = 250
 
 let the_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (later : bool) : place
   ensures result = at_loop c k n f b j later
@@ -2781,7 +2810,7 @@ with keeps
   else (
     let s = the_place c k n f b (p - 1) later in
     does_have_place c k n f b (p - 1) s &&
-    find_image c k l n f b s (the_operand k o 0) (the_bared c k l n f b s (ob + (p - 1)) o z 40) 0 0 40 = 250)
+    find_image c k l n f b s (the_operand k o 0) (the_bared c k l n f b s (ob + (p - 1)) o z 40) 0 0 200 = 250)
 
 let rec the_layers (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (t : u32) (d : u8) : u8
   ensures result = layers c k l n g b s lo hi t d
@@ -2832,7 +2861,7 @@ with shrinks
         let to = row k.takes g in
         let w = nth_arg l (tb + nth_arg l (tb + z) 1) 0 in
         let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-        does_have k m 1 && does_have k p 1 && does_fall c k l n b (the_operand k m 0) z && find_image c k l n g b s (the_operand k p 0) w 0 0 40 <> 0)))
+        does_have k m 1 && does_have k p 1 && does_fall c k l n b (the_operand k m 0) z && find_image c k l n g b s (the_operand k p 0) w 0 0 200 <> 0)))
 
 let is_weighed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (x : u32) (y : u32) : bool
   ensures result = weighed c k l n f b o p v x y
@@ -2884,7 +2913,7 @@ with lowers
   if p = 0 || meaning c.class c.oname o <> 4 || does_have k o 1 = false || does_fall c k l n b v z = false then false
   else (
     let s = the_place c k n f b (p - 1) true in
-    does_have_place c k n f b (p - 1) s && find_image c k l n f b s v w 0 0 40 <> 0)
+    does_have_place c k n f b (p - 1) s && find_image c k l n f b s v w 0 0 200 <> 0)
 
 let note_calls (c : core) (k : code) (l : logic) (by : inout mutable [u32]) (at : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) : unit
 = for f in 0 .. len c.fname do
@@ -2957,6 +2986,15 @@ let give_beside (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (tw
   if i <> 0 && does_give c k l g (i - 1) v && is_before c s o then give_there c k l one two since by b (the_beside k (the_entry k g b s)) own held still (the_operand k o 0) w least
   else give_there c k l one two since by b (the_beside k (its_own k since g b s p)) own held still v w least
 
+(* The same of the buffer that slice v was loaded from, where term z is how long
+   the slice is. *)
+let give_lent (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (g : usize) (b : base) (s : place) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (z : u32) (least : u64) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= let i = row by (from_row k.vend g + v) in
+  let m : usize = from_row c.fend g + (if i = 0 then 0 else i - 1) in
+  if i = 0 || meaning c.class c.oname m <> 104 || the_top c l b z <> 37 then ()
+  else give_beside c k l by one two since g b s own held still m (the_operand k m 0) (nth_arg l (b.term + z) 0) least
+
 (* Term t, which applies what p calls, has more arguments after e than what the
    operands of p from a on have and how long they are: so one of them has
    something beside its elements, and the notes try the first. *)
@@ -3015,9 +3053,9 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
         if a > 2 then ()
         else if is_buffer c k (vb + y) || is_loaded c k l by g y = false then note_image c k l by one two since own held still g b s v w (a + 1) e (d - 1) least
         else (
-          let z0 = seek c l b.term w 0xffff_ffff 0xffff_ffff 0 40 in
-          let z1 = if e = 0 || z0 = 0 then z0 else seek c l b.term w (z0 - 1) 0xffff_ffff 0 40 in
-          let z2 = if e <= 1 || z0 = 0 || z1 = 0 then z1 else seek c l b.term w (z0 - 1) (z1 - 1) 0 40 in
+          let z0 = seek c l b.term w 0xffff_ffff 0xffff_ffff 0 200 in
+          let z1 = if e = 0 || z0 = 0 then z0 else seek c l b.term w (z0 - 1) 0xffff_ffff 0 200 in
+          let z2 = if e <= 1 || z0 = 0 || z1 = 0 then z1 else seek c l b.term w (z0 - 1) (z1 - 1) 0 200 in
           (if z2 = 0 then () else note_image c k l by one two since own held still g b s y (z2 - 1) 0 0 (d - 1) least);
           note_image c k l by one two since own held still g b s v w (a + 1) (e +| 1) (d - 1) least))
       else (
@@ -3025,6 +3063,7 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
         let z = nth_arg l (tb + w) (e +| 1) in
         if is_buffer c k (vb + y) then (
           give_old c k l by one two since g b s own held still p y z least;
+          give_lent c k l by one two since g b s own held still y (nth_arg l (tb + w) (e +| 2)) least;
           (if has_to_spare c k l p vb (tb + w) a e then give_beside c k l by one two since g b s own held still p y (nth_arg l (tb + w) (e +| 3)) least else ());
           let n : notes = { size = []; long = []; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
           let more = how_handed c k l n g b s p y (nth_arg l (tb + w) (e +| 3)) in
@@ -3080,7 +3119,7 @@ let rec note_under (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
   decreases d
 = let at : usize = b.term + w in
   let more = d > 0 && meaning c.class l.top at = 20 in
-  (if more && makes = false then () else note_image c k l by one two since own held still g b s v w 0 0 40 least);
+  (if more && makes = false then () else note_image c k l by one two since own held still g b s v w 0 0 200 least);
   if more then note_under c k l by one two since own held still g b s v (nth_arg l at 1) makes (d - 1) least else ()
 
 (* Says whether an implication makes value v of function g. *)
@@ -3094,7 +3133,7 @@ let is_implied (c : core) (k : code) (by : [u32]) (g : usize) (b : base) (v : u3
 let note_said (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (f : usize) (b : base) (o : usize) (z : u32) (least : u64) : unit
   ensures len own = old (len own) && len held = old (len held)
 = let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-  if the_operands k o = 0 then () else (let v = the_operand k o 0 in note_under c k l by one two since own held still f b s v z (is_implied c k by f b v) 40 least)
+  if the_operands k o = 0 then () else (let v = the_operand k o 0 in note_under c k l by one two since own held still f b s v z (is_implied c k by f b v) 200 least)
 
 (* The same for z, what goal g of operation i claims. *)
 let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
@@ -3114,7 +3153,7 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
       let p = find_nth c k l 1 h (g - from) in
       let to = row k.takes h in
       let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-      if p >= len c.oname then () else note_image c k l by one two since own held still h b s (the_operand k p 0) z 0 0 40 least))
+      if p >= len c.oname then () else note_image c k l by one two since own held still h b s (the_operand k p 0) z 0 0 200 least))
   else if kind = 12 then (
     let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
     let w = if meaning c.class k.detail o = 147 then nth_arg l (tb + z) 0 else z in
@@ -3129,7 +3168,7 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
     let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (u - 1) (kind = 3 || g > from) in
     let w = if kind = 3 then nth_arg l (tb + nth_arg l (tb + z) 1) 0 else z in
     let v = the_operand k o 0 in
-    note_under c k l by one two since own held still f b s v w (is_implied c k by f b v) 40 least)
+    note_under c k l by one two since own held still f b s v w (is_implied c k by f b v) 200 least)
 
 let rec note_parts (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)

@@ -119,7 +119,7 @@ let spec passes (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
 = let y = operand k p j in
   if get k.said (h.value + j) <> int x + 1 then length_there c k l n g b s y w
   else if buffer c k (h.value + j) then held_there c k l n g b s p y w
-  else image c k l n g b s y w 0 0 40 <> 0 || image c k l n g b s y (clear c l n b w) 0 0 40 <> 0
+  else image c k l n g b s y w 0 0 200 <> 0 || image c k l n g b s y (clear c l n b w) 0 0 200 <> 0
 
 let does_pass (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (h : base) (j : u32) (x : u32) (w : u32) : bool
   ensures result = passes c k l n g b s p h j x w
@@ -129,7 +129,7 @@ with passes
   let x' : u64 = x in
   if row k.said (vb + j) <> x' + 1 then is_length_there c k l n g b s y w
   else if is_buffer c k (vb + j) then is_held_there c k l n g b s p y w
-  else find_image c k l n g b s y w 0 0 40 <> 0 || find_image c k l n g b s y (the_clear c l n b w) 0 0 40 <> 0
+  else find_image c k l n g b s y w 0 0 200 <> 0 || find_image c k l n g b s y (the_clear c l n b w) 0 0 200 <> 0
 
 let spec like (c : core) (l : logic) (b : base) (h : base) (x : u32) (w : u32) : bool @opaque
 = get l.top (h.term + x) = get l.top (b.term + w) && get l.sort (h.term + x) = get l.sort (b.term + w) &&

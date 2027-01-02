@@ -824,7 +824,7 @@ theorem row_before_needed : ∃ (held then_ : Nat → Nat → Nat → Nat) (t : 
     t 0 = held 1 0 ∧ t 0 ≠ then_ 1 0 :=
   ⟨fun _ _ _ => 0, fun _ _ _ => 1, fun _ _ => 0, rfl, fun h => by simpa using congrFun h 0⟩
 
-/-- `lodged` in Values.pia: a slice loaded from buffer `x` is as long as what the
+/-- `lodged` in Values.pia and `row_long` in Asked.pia: a slice loaded from buffer `x` is as long as what the
 buffer `slots` above `x`, that of the lengths, has at that index. A field of a
 buffer of records may have that said by another field `y`, as they are as long. -/
 theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat → Nat} (had : s (slots + y) = w)

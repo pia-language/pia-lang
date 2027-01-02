@@ -118,6 +118,7 @@ called_in_loop=${112}
 called_in_spec=${113}
 evened=${114}
 remainders=${115}
+passed_rows=${116}
 
 asks() {
   said "$1" "$line"
@@ -2182,6 +2183,28 @@ bv.srem/bv.sdiv/6
 pia.rem/pia.div/6
 pia.shl/pia.shr/4
 value=8 :/value=0 :/9
+END
+fi
+
+# A slice of a slice of slices passed on, in a module's state too, and a call of
+# more than 40 things: what is asked is what the caller was asked, unless it is
+# of another slice, of another length, or said of another operation.
+if turn; then
+  core=$tmp/passed_rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$passed_rows" >/dev/null ||
+    fail "piac, on passed_rows"
+  expect 0 "$core" "11 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<1>/bv<7>/3
+value=1 :/value=7 :/1
+pia.load/pia.loab/3
+pia.moved/pia.moveb/3
+pia.to_index/pia.to_indeh/7
 END
 fi
 echo PASS
