@@ -1982,6 +1982,21 @@ struct Builder {
         out.push_back(within(e, sequence(std::move(inner), e.loc)));
       return;
     }
+    // And what an arm reads, in the names its pattern binds.
+    if (e.kind == NodeKind::Match) {
+      collect(*e.kids[0], out);
+      NodePtr same = clone(e);
+      bool reads = false;
+      for (size_t k = 1; k < e.kids.size(); ++k) {
+        std::vector<NodePtr> arm;
+        collect(*e.kids[k]->kids[1], arm);
+        reads |= !arm.empty();
+        same->kids[k]->kids[1] = sequence(std::move(arm), e.loc);
+      }
+      if (reads)
+        out.push_back(std::move(same));
+      return;
+    }
     if (e.kind == NodeKind::Quantifier) {
       quantified(e, 0, out);
       return;
