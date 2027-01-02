@@ -122,7 +122,7 @@
         (PCtor "Pair"
           (PRecord
             (PField "fst"
-              (None)
+              (PVar "fst")
             )
             (PField "snd"
               (PLit "0")
