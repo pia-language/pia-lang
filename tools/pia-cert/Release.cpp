@@ -92,7 +92,7 @@ struct Options {
             named.emplace(name, value).second;
     }
     for (const std::string &k : known)
-      ok &= named.count(k) ||
+      ok &= named.contains(k) ||
             std::find(optional.begin(), optional.end(), k) != optional.end();
   }
   const std::string &operator[](const std::string &name) { return named[name]; }
@@ -361,7 +361,7 @@ int releaseCheck(int argc, char **argv) {
       cert::checkRelease(*bytes, roots::trusted(), error);
   if (!r)
     return fail(cat(o.paths[0], ": ", error));
-  if (o.named.count("--files")) {
+  if (o.named.contains("--files")) {
     std::optional<std::map<std::string, std::string>> files =
         measure(o["--files"], error);
     if (!files)
@@ -373,7 +373,7 @@ int releaseCheck(int argc, char **argv) {
       else if (it->second != hash)
         wrong = fail(cat(name, " is not the file the release names"));
     for (const auto &[name, hash] : *files)
-      if (!r->statement.files.count(name))
+      if (!r->statement.files.contains(name))
         wrong = fail(cat(name, " is not in the release"));
     if (wrong)
       return wrong;

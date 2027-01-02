@@ -266,7 +266,7 @@ int statement(int argc, char **argv) {
         return 2;
       }
       build.imports.push_back(std::move(*text));
-    } else if (arg.rfind("--release=", 0) == 0) {
+    } else if (arg.starts_with("--release=")) {
       releasePath = arg.substr(10);
     } else if (arg == "-o" && i + 1 < argc) {
       output = argv[++i];
@@ -517,7 +517,7 @@ int verifyFile(int argc, char **argv) {
         return 2;
       }
       keys.emplace_back(*key, name);
-    } else if (arg.rfind("--release=", 0) == 0) {
+    } else if (arg.starts_with("--release=")) {
       releasePath = arg.substr(10);
     } else if (arg.rfind('-', 0) == 0) {
       return usage();
